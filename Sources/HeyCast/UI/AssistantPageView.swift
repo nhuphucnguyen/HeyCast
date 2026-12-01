@@ -209,6 +209,7 @@ private struct AssistantRow: View {
     @ObservedObject var model: LauncherModel
     let message: AssistantMessage
     let isSelected: Bool
+    @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 8) {
@@ -227,7 +228,20 @@ private struct AssistantRow: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
-            if message.isUnread {
+            // Hover swaps the unread dot for a quick-delete button.
+            if hovering {
+                Button {
+                    model.deleteAssistantMessage(message)
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11))
+                        .foregroundStyle(model.theme.textColor.alpha(0.55))
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Delete")
+            } else if message.isUnread {
                 Circle()
                     .fill(Color.accentColor)
                     .frame(width: 7, height: 7)
@@ -239,6 +253,7 @@ private struct AssistantRow: View {
             RoundedRectangle(cornerRadius: 8)
                 .fill(isSelected ? model.theme.focusedRow : model.theme.unfocusedRow.alpha(0.001))
         )
+        .onHover { hovering = $0 }
     }
 
     private var statusIcon: String {

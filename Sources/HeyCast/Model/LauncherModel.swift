@@ -1137,8 +1137,19 @@ final class LauncherModel: ObservableObject {
     }
 
     func deleteAssistantMessage(_ message: AssistantMessage) {
+        // Deleting another row (the inbox's hover trash button) keeps the
+        // highlight on the same message rather than on the same index.
+        let kept = assistantMessages.indices.contains(selectedIndex)
+            && assistantMessages[selectedIndex].id != message.id
+            ? assistantMessages[selectedIndex].id : nil
         assistantService.store.delete(id: message.id)
+        if selectedAssistantID == message.id { selectedAssistantID = nil }
         assistantUpdated()
+        if let kept, let index = assistantMessages.firstIndex(where: { $0.id == kept }) {
+            selectedIndex = index
+        } else {
+            selectedIndex = min(selectedIndex, max(0, assistantMessages.count - 1))
+        }
     }
 
     // MARK: - hotkeys
