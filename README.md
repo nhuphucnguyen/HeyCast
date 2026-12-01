@@ -89,8 +89,8 @@ pure Apple frameworks so every feature leans on the platform directly.
     images on the coding endpoint itself; text-only endpoints need a
     vision model on e.g. `https://api.z.ai/api/paas/v4`). If the model
     rejects images, HeyCast retries text-only and says so
-  - on the Assistant page the ⠿ grip (top-left) drags the panel anywhere
-    on screen, and the pin button (top-right) keeps it visible when you
+  - on the Assistant page the panel drags like a window — by any empty
+    area (margins, gaps, footer) or the ⠿ grip (top-left) — and the pin button (top-right) keeps it visible when you
     switch to another app — leave it pinned and watch the response
     stream in while you work; Esc or the toggle hotkey still hide it,
     and unpinning happens automatically whenever the panel hides

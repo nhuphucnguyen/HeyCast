@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// Maccy/Spotlight-style popup: a nonactivating panel that becomes the key
@@ -82,6 +83,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     /// use; otherwise the vibrancy view is live.
     private var glassBackground: NSView?
     private var keyMonitor: Any?
+    private var pageObserver: AnyCancellable?
     private var isPositionedOnce = false
     private static let panelCornerRadius: CGFloat = 16
 
@@ -106,7 +108,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.level = .floating
-        panel.isMovable = false
+        panel.isMovable = false  // toggled per page, see pageObserver
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
@@ -138,6 +140,15 @@ final class PanelController: NSObject, NSWindowDelegate {
         model.onOpenSettings = { AppDelegate.shared?.showSettings() }
 
         installKeyMonitor()
+
+        // Assistant page: drag the panel by any empty area (margins, gaps,
+        // footer), like a normal window — not only by the grip. Other pages
+        // re-anchor on every show, so they stay fixed.
+        pageObserver = model.$page.sink { [weak self] page in
+            guard let self else { return }
+            self.panel.isMovable = page == .assistant
+            self.panel.isMovableByWindowBackground = page == .assistant
+        }
     }
 
     /// Pins the hosting view to all edges of a plain container view.
