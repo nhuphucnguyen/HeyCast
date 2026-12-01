@@ -16,9 +16,20 @@ struct AssistantMessage: Identifiable, Equatable {
     let createdAt: Date
     var doneAt: Date?
     var viewedAt: Date?
-    var imageData: Data?   // screenshot attached to the request, if any
+    var imageData: Data?   // screenshot attached to the conversation's first question
+    /// Earlier finished turns of this conversation, oldest first. The row's
+    /// own request/response is always the latest turn.
+    var history: [AssistantTurn] = []
 
     var isUnread: Bool { status != .pending && viewedAt == nil }
+    /// The conversation's opening question (inbox row title).
+    var title: String { history.first?.request ?? request }
+}
+
+/// One finished question/answer pair of a conversation.
+struct AssistantTurn: Codable, Equatable {
+    let request: String
+    let response: String
 }
 
 /// SQLite persistence for the assistant inbox (same system-libsqlite3
@@ -51,6 +62,7 @@ final class AssistantStore {
         CREATE INDEX IF NOT EXISTS idx_assistant_created ON assistant_messages(created_at DESC);
         """)
         _ = execute("ALTER TABLE assistant_messages ADD COLUMN image_data BLOB")
+        _ = execute("ALTER TABLE assistant_messages ADD COLUMN history TEXT")
     }
 
     deinit {
@@ -123,6 +135,20 @@ final class AssistantStore {
         }
     }
 
+    /// Follow-up in a conversation: the finished turn moves into `history`
+    /// and the row goes back to pending with the new question.
+    func appendTurn(id: Int64, history: [AssistantTurn], request: String) {
+        guard let json = try? JSONEncoder().encode(history),
+              let historyText = String(data: json, encoding: .utf8) else { return }
+        queue.sync { [weak self] in
+            guard let self else { return }
+            exec("""
+            UPDATE assistant_messages SET history = ?, request = ?, response = NULL, error = NULL,
+                status = 'pending', done_at = NULL, viewed_at = NULL WHERE id = ?
+            """, [historyText, request, String(id)])
+        }
+    }
+
     /// Puts a row back into the send queue (Retry).
     func reset(id: Int64) {
         queue.sync { [weak self] in
@@ -152,7 +178,7 @@ final class AssistantStore {
             guard let self, let db = self.db else { return [] }
             var stmt: OpaquePointer?
             let sql = """
-            SELECT id, agent, request, response, error, status, created_at, done_at, viewed_at, image_data
+            SELECT id, agent, request, response, error, status, created_at, done_at, viewed_at, image_data, history
             FROM assistant_messages ORDER BY created_at DESC LIMIT ?
             """
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
@@ -176,9 +202,15 @@ final class AssistantStore {
                 if let blob = sqlite3_column_blob(stmt, 9) {
                     imageData = Data(bytes: blob, count: Int(sqlite3_column_bytes(stmt, 9)))
                 }
+                var history: [AssistantTurn] = []
+                if let text = sqlite3_column_text(stmt, 10),
+                   let decoded = try? JSONDecoder().decode([AssistantTurn].self, from: Data(String(cString: text).utf8)) {
+                    history = decoded
+                }
                 messages.append(AssistantMessage(id: id, agent: agent, request: request, response: response,
                                                  error: error, status: status, createdAt: created,
-                                                 doneAt: doneAt, viewedAt: viewedAt, imageData: imageData))
+                                                 doneAt: doneAt, viewedAt: viewedAt, imageData: imageData,
+                                                 history: history))
             }
             return messages
         }

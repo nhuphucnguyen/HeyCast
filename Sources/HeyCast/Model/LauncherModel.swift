@@ -19,6 +19,11 @@ final class LauncherModel: ObservableObject {
     @Published private(set) var assistantMessages: [AssistantMessage] = []
     @Published private(set) var assistantUnread = 0
     @Published var selectedAssistantID: Int64? = nil
+    /// Draft follow-up typed in the Assistant page's reply box.
+    @Published var assistantReply = ""
+    /// True while that reply box has keyboard focus: the panel's key monitor
+    /// then leaves typing keys to it and Enter sends the reply.
+    var assistantReplyFocused = false
     @Published var clipboardPreviewIndex: Int? = nil
     @Published private(set) var clipboardPreviewPoppedOut = false
     /// True for the split second while hover moves the clipboard selection —
@@ -1126,6 +1131,28 @@ final class LauncherModel: ObservableObject {
         assistantService.store.markViewed(id: message.id)
         selectedAssistantID = message.id
         assistantUpdated()
+    }
+
+    /// The conversation shown in the Assistant page's detail pane: the one
+    /// opened last, else the highlighted row.
+    var selectedAssistantMessage: AssistantMessage? {
+        if let id = selectedAssistantID, let match = assistantMessages.first(where: { $0.id == id }) {
+            return match
+        }
+        return assistantMessages.indices.contains(selectedIndex) ? assistantMessages[selectedIndex] : nil
+    }
+
+    /// Enter in the reply box: continue the open conversation with the same
+    /// agent. Ignored while its previous answer is still streaming.
+    func submitAssistantReply() {
+        guard let message = selectedAssistantMessage else { return }
+        let configured = config.agents.first { $0.name == message.agent }
+            ?? config.agents.first { $0.alias == config.defaultAgent }
+        if assistantService.reply(to: message, agent: configured, text: assistantReply) {
+            assistantReply = ""
+            selectedAssistantID = message.id
+            assistantUpdated()
+        }
     }
 
     func retryAssistantMessage(_ message: AssistantMessage) {

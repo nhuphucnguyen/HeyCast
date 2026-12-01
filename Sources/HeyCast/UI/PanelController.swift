@@ -308,6 +308,23 @@ final class PanelController: NSObject, NSWindowDelegate {
         let cmd = flags.contains(.command)
         let ctrl = flags.contains(.control)
 
+        // Assistant reply box focused: Enter sends the follow-up, Esc still
+        // dismisses, and every other key (arrows, ⌘V text paste, ⌥↵ for a
+        // new line) belongs to the text field, not the inbox list.
+        if page == .assistant, model.assistantReplyFocused {
+            switch event.keyCode {
+            case 36, 76:
+                guard flags.isDisjoint(with: [.shift, .option]) else { return event }
+                model.submitAssistantReply()
+                return nil
+            case 53:
+                model.escPressed()
+                return nil
+            default:
+                return event
+            }
+        }
+
         if model.supportsItemActions, cmd, event.charactersIgnoringModifiers?.lowercased() == "k" {
             model.toggleActionPanel()
             return nil

@@ -29,23 +29,48 @@ final class AssistantService {
         // Prefer the current config for the alias, so a fixed URL/key applies.
         let resolved = agent ?? AgentConfig(name: message.agent, alias: "", type: "openai", baseURL: "")
         store.reset(id: message.id)
-        dispatch(agent: resolved, id: message.id, text: message.request, imageData: message.imageData)
+        dispatch(agent: resolved, id: message.id, text: message.request, imageData: message.imageData,
+                 history: message.history)
         onUpdated?()
     }
 
-    private func dispatch(agent: AgentConfig, id: Int64, text: String, imageData: Data?) {
+    /// Follow-up question in an existing conversation. After an answer, the
+    /// finished turn becomes history; after a failure, the new text replaces
+    /// the failed question. Returns false while a turn is still pending.
+    @discardableResult
+    func reply(to message: AssistantMessage, agent: AgentConfig?, text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !inFlight.contains(message.id) else { return false }
+        var history = message.history
+        switch message.status {
+        case .pending:
+            return false
+        case .failed:
+            break
+        case .done:
+            history.append(AssistantTurn(request: message.request, response: message.response ?? ""))
+        }
+        let resolved = agent ?? AgentConfig(name: message.agent, alias: "", type: "openai", baseURL: "")
+        store.appendTurn(id: message.id, history: history, request: trimmed)
+        dispatch(agent: resolved, id: message.id, text: trimmed, imageData: message.imageData, history: history)
+        onUpdated?()
+        return true
+    }
+
+    private func dispatch(agent: AgentConfig, id: Int64, text: String, imageData: Data?,
+                          history: [AssistantTurn] = []) {
         inFlight.insert(id)
         let stream: (String) -> Void = { [weak self] delta in
             self?.streamDelta(id: id, delta: delta)
         }
         Task { [weak self] in
             guard let self else { return }
-            // One inbox message = one conversation for session-aware
-            // providers; the row id keeps retries in the same session.
+            // One inbox row = one conversation for session-aware providers;
+            // the row id keeps retries and follow-ups in the same session.
             let sessionID = "heycast-\(id)"
             do {
-                let response = try await Self.perform(agent: agent, question: text, imageData: imageData,
-                                                      onDelta: stream, sessionID: sessionID)
+                let response = try await Self.perform(agent: agent, history: history, question: text,
+                                                      imageData: imageData, onDelta: stream, sessionID: sessionID)
                 self.store.updateResponse(id: id, response: response)
                 self.streamBuffers[id] = nil
                 NotificationService.shared.post(title: "\(agent.name) responded",
@@ -56,8 +81,8 @@ final class AssistantService {
                 if imageData != nil, Self.isModalityError(error.localizedDescription) {
                     self.store.reset(id: id)
                     do {
-                        let response = try await Self.perform(agent: agent, question: text, imageData: nil,
-                                                              onDelta: stream, sessionID: sessionID)
+                        let response = try await Self.perform(agent: agent, history: history, question: text,
+                                                              imageData: nil, onDelta: stream, sessionID: sessionID)
                         let note = "Image not sent — \(agent.name) rejected it; answered text-only."
                         self.store.updateResponse(id: id, response: response, note: note)
                         self.streamBuffers[id] = nil
@@ -118,14 +143,52 @@ final class AssistantService {
         return "HeyCast/\(version)"
     }()
 
-    static func perform(agent: AgentConfig, question: String, imageData: Data?,
+    /// `history` holds the conversation's earlier turns (empty for a first
+    /// question); chat APIs get them as prior messages.
+    static func perform(agent: AgentConfig, history: [AssistantTurn] = [], question: String, imageData: Data?,
                         onDelta: @escaping (String) -> Void,
                         sessionID: String) async throws -> String {
         switch agent.type.lowercased() {
-        case "anthropic": return try await callAnthropic(agent: agent, question: question, imageData: imageData, onDelta: onDelta)
-        case "mcp": return try await callMCP(agent: agent, question: question)
-        default: return try await callOpenAI(agent: agent, question: question, imageData: imageData, onDelta: onDelta, sessionID: sessionID)
+        case "anthropic":
+            return try await callAnthropic(agent: agent, history: history, question: question,
+                                           imageData: imageData, onDelta: onDelta)
+        case "mcp":
+            return try await callMCP(agent: agent, question: mcpQuestion(history: history, question: question))
+        default:
+            return try await callOpenAI(agent: agent, history: history, question: question,
+                                        imageData: imageData, onDelta: onDelta, sessionID: sessionID)
         }
+    }
+
+    /// Earlier turns sent as context — the most recent ones, so a long chat
+    /// stays inside the model's context window.
+    static let maxHistoryTurns = 20
+
+    /// Chat-API message list: earlier turns, then the new question. The
+    /// screenshot belongs to the conversation's first question, so it rides
+    /// on that message (and drops out once the chat outgrows the window).
+    static func chatMessages(history: [AssistantTurn], question: String, imageData: Data?,
+                             userContent: (String, Data?) -> Any) -> [[String: Any]] {
+        let kept = history.suffix(maxHistoryTurns)
+        var image = kept.count == history.count ? imageData : nil
+        var messages: [[String: Any]] = []
+        for turn in kept {
+            messages.append(["role": "user", "content": userContent(turn.request, image)])
+            image = nil
+            // Some APIs reject empty assistant content.
+            messages.append(["role": "assistant", "content": turn.response.isEmpty ? "(no answer)" : turn.response])
+        }
+        messages.append(["role": "user", "content": userContent(question, image)])
+        return messages
+    }
+
+    /// MCP tools take a single text argument, so a follow-up carries the
+    /// earlier turns as a transcript in front of the new question.
+    static func mcpQuestion(history: [AssistantTurn], question: String) -> String {
+        let kept = history.suffix(maxHistoryTurns)
+        guard !kept.isEmpty else { return question }
+        let transcript = kept.map { "User: \($0.request)\nAssistant: \($0.response)" }.joined(separator: "\n\n")
+        return "Conversation so far:\n\n\(transcript)\n\nFollow-up question: \(question)"
     }
 
     /// OpenAI-compatible chat endpoint (OpenAI, Groq, Ollama, OpenRouter,
@@ -133,7 +196,7 @@ final class AssistantService {
     /// e.g. https://api.openai.com/v1. Streams SSE deltas as they arrive;
     /// falls back to parsing a plain JSON body if the provider ignores
     /// stream:true.
-    private static func callOpenAI(agent: AgentConfig, question: String,
+    private static func callOpenAI(agent: AgentConfig, history: [AssistantTurn], question: String,
                                    imageData: Data?, onDelta: @escaping (String) -> Void,
                                    sessionID: String) async throws -> String {
         // Image requests may target a vision-specific model/endpoint (set up
@@ -155,24 +218,24 @@ final class AssistantService {
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         // OpenCode Go requires a stable per-conversation session id for
         // routing/prompt caching (docs/console/go → "Where can I use it?").
-        // Each fire-and-forget message is one conversation; retries keep the
-        // same id. Matches the wellknown preset and hand-pointed agents.
+        // Each inbox row is one conversation; retries and follow-ups keep
+        // the same id. Matches the wellknown preset and hand-pointed agents.
         if agent.provider?.lowercased() == "opencode-go"
             || endpoint.lowercased().contains("opencode.ai/inference") {
             request.setValue(sessionID, forHTTPHeaderField: "x-opencode-session")
         }
-        var userContent: Any = question
-        if let imageData {
+        let messages = chatMessages(history: history, question: question, imageData: imageData) { text, image in
+            guard let image else { return text }
             // Multimodal: text + image part (base64 data URI).
-            userContent = [
-                ["type": "text", "text": question],
+            return [
+                ["type": "text", "text": text],
                 ["type": "image_url", "image_url":
-                    ["url": "data:image/png;base64,\(imageData.base64EncodedString())"]],
+                    ["url": "data:image/png;base64,\(image.base64EncodedString())"]],
             ]
         }
         var body: [String: Any] = [
             "model": model,
-            "messages": [["role": "user", "content": userContent]],
+            "messages": messages,
             "stream": true,
         ]
         // Reasoning effort (low/high/max). Z.AI's Coding Plan maps these 1:1;
@@ -228,7 +291,7 @@ final class AssistantService {
 
     /// Anthropic Messages API. baseURL defaults to https://api.anthropic.com.
     /// Streams content_block_delta text events.
-    private static func callAnthropic(agent: AgentConfig, question: String,
+    private static func callAnthropic(agent: AgentConfig, history: [AssistantTurn], question: String,
                                       imageData: Data?, onDelta: @escaping (String) -> Void) async throws -> String {
         var base = agent.baseURL
         if base.isEmpty { base = "https://api.anthropic.com" }
@@ -241,19 +304,19 @@ final class AssistantService {
         }
         request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        var userContent: Any = question
-        if let imageData {
-            userContent = [
+        let messages = chatMessages(history: history, question: question, imageData: imageData) { text, image in
+            guard let image else { return text }
+            return [
                 ["type": "image", "source": [
                     "type": "base64", "media_type": "image/png",
-                    "data": imageData.base64EncodedString()]],
-                ["type": "text", "text": question],
+                    "data": image.base64EncodedString()]],
+                ["type": "text", "text": text],
             ]
         }
         let body: [String: Any] = [
             "model": agent.model ?? "claude-sonnet-4-5",
             "max_tokens": 2048,
-            "messages": [["role": "user", "content": userContent]],
+            "messages": messages,
             "stream": true,
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)

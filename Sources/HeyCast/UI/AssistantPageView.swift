@@ -1,21 +1,17 @@
 import SwiftUI
 import AppKit
 
-/// Assistant inbox: requests you've fired off and the responses that landed
-/// while the launcher was hidden. Type a question and press Enter to ask the
-/// default agent; pick a row to read (marks it viewed).
+/// Assistant inbox: conversations you've started and the responses that
+/// landed while the launcher was hidden. Type in the search bar and press
+/// Enter to start a new conversation with the default agent; pick a row to
+/// read it (marks it viewed) and use the reply box to keep asking.
 struct AssistantPageView: View {
     @ObservedObject var model: LauncherModel
+    @FocusState private var replyFocused: Bool
 
     private var messages: [AssistantMessage] { model.assistantMessages }
 
-    private var selected: AssistantMessage? {
-        if let id = model.selectedAssistantID,
-           let match = messages.first(where: { $0.id == id }) {
-            return match
-        }
-        return messages.indices.contains(model.selectedIndex) ? messages[model.selectedIndex] : nil
-    }
+    private var selected: AssistantMessage? { model.selectedAssistantMessage }
 
     var body: some View {
         VStack(spacing: 6) {
@@ -101,68 +97,36 @@ struct AssistantPageView: View {
     private var detailPane: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let message = selected {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("You · \(message.agent)")
-                            .font(model.theme.font(.subheadlineEmphasized))
-                            .foregroundStyle(model.theme.textColor.alpha(0.5))
-                        Text(message.request)
-                            .font(model.theme.font(.body))
-                            .foregroundStyle(model.theme.textColor.alpha(0.8))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-
-                        if let imageData = message.imageData, let image = NSImage(data: imageData) {
-                            Image(nsImage: image)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(maxHeight: 160)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8)
-                                        .stroke(model.theme.textColor.alpha(0.15), lineWidth: 1)
-                                )
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .help("Screenshot attached to this request")
-                        }
-
-                        Divider().overlay(model.theme.textColor.alpha(0.15))
-
-                        switch message.status {
-                        case .pending:
-                            VStack(alignment: .leading, spacing: 8) {
-                                if let partial = message.response, !partial.isEmpty {
-                                    // Live-typed response while streaming.
-                                    MarkdownView(text: partial, theme: model.theme)
-                                }
-                                HStack(spacing: 8) {
-                                    ProgressView().scaleEffect(0.6)
-                                    Text("Waiting for \(message.agent)…")
-                                        .font(model.theme.font(.callout))
-                                        .foregroundStyle(model.theme.textColor.alpha(0.5))
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(Array(message.history.enumerated()), id: \.offset) { index, turn in
+                                turnCard(message: message, request: turn.request, showImage: index == 0) {
+                                    MarkdownView(text: turn.response, theme: model.theme)
+                                        .textSelection(.enabled)
                                 }
                             }
-                        case .failed:
-                            Text(message.error ?? "Request failed")
-                                .font(model.theme.font(.body))
-                                .foregroundStyle(.red.opacity(0.8))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        case .done:
-                            if let note = message.error, !note.isEmpty {
-                                HStack(alignment: .top, spacing: 4) {
-                                    Image(systemName: "exclamationmark.triangle")
-                                    Text(note)
-                                }
-                                .font(model.theme.font(.subheadline))
-                                .foregroundStyle(.orange.opacity(0.8))
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            turnCard(message: message, request: message.request,
+                                     showImage: message.history.isEmpty) {
+                                latestResponse(message)
                             }
-                            MarkdownView(text: message.response ?? "", theme: model.theme)
-                                .textSelection(.enabled)
+                            Color.clear.frame(height: 1).id("bottom")
                         }
                     }
-                    .padding(8)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(.ultraThinMaterial))
+                    // Keep the newest turn in view: on open, on each
+                    // follow-up, and while the answer streams in.
+                    .onAppear { proxy.scrollTo("bottom", anchor: .bottom) }
+                    .onChange(of: message.id) { _ in
+                        model.assistantReply = ""
+                        proxy.scrollTo("bottom", anchor: .bottom)
+                    }
+                    .onChange(of: message.history.count) { _ in proxy.scrollTo("bottom", anchor: .bottom) }
+                    .onChange(of: message.response) { _ in
+                        if message.status == .pending { proxy.scrollTo("bottom", anchor: .bottom) }
+                    }
+                    .onChange(of: message.status) { _ in proxy.scrollTo("bottom", anchor: .bottom) }
                 }
+                replyBox(message)
                 HStack {
                     if message.status == .done,
                        let response = message.response, !response.isEmpty {
@@ -189,7 +153,7 @@ struct AssistantPageView: View {
                         Image(systemName: "trash")
                     }
                     .buttonStyle(.plain)
-                    .help("Delete")
+                    .help("Delete conversation")
                     Spacer()
                     if message.isUnread {
                         Text("new")
@@ -202,6 +166,118 @@ struct AssistantPageView: View {
             }
         }
         .padding(.leading, 10)
+        .onChange(of: replyFocused) { model.assistantReplyFocused = $0 }
+        .onDisappear { model.assistantReplyFocused = false }
+    }
+
+    /// One question/answer pair of the conversation.
+    private func turnCard<Answer: View>(message: AssistantMessage, request: String, showImage: Bool,
+                                        @ViewBuilder answer: () -> Answer) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("You · \(message.agent)")
+                .font(model.theme.font(.subheadlineEmphasized))
+                .foregroundStyle(model.theme.textColor.alpha(0.5))
+            Text(request)
+                .font(model.theme.font(.body))
+                .foregroundStyle(model.theme.textColor.alpha(0.8))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+
+            // The screenshot goes with the conversation's first question.
+            if showImage, let imageData = message.imageData, let image = NSImage(data: imageData) {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxHeight: 160)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(model.theme.textColor.alpha(0.15), lineWidth: 1)
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .help("Screenshot attached to this request")
+            }
+
+            Divider().overlay(model.theme.textColor.alpha(0.15))
+
+            answer()
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 8).fill(.ultraThinMaterial))
+    }
+
+    /// The newest turn's answer: streaming, failed or done.
+    @ViewBuilder
+    private func latestResponse(_ message: AssistantMessage) -> some View {
+        switch message.status {
+        case .pending:
+            VStack(alignment: .leading, spacing: 8) {
+                if let partial = message.response, !partial.isEmpty {
+                    // Live-typed response while streaming.
+                    MarkdownView(text: partial, theme: model.theme)
+                }
+                HStack(spacing: 8) {
+                    ProgressView().scaleEffect(0.6)
+                    Text("Waiting for \(message.agent)…")
+                        .font(model.theme.font(.callout))
+                        .foregroundStyle(model.theme.textColor.alpha(0.5))
+                }
+            }
+        case .failed:
+            Text(message.error ?? "Request failed")
+                .font(model.theme.font(.body))
+                .foregroundStyle(.red.opacity(0.8))
+                .frame(maxWidth: .infinity, alignment: .leading)
+        case .done:
+            if let note = message.error, !note.isEmpty {
+                HStack(alignment: .top, spacing: 4) {
+                    Image(systemName: "exclamationmark.triangle")
+                    Text(note)
+                }
+                .font(model.theme.font(.subheadline))
+                .foregroundStyle(.orange.opacity(0.8))
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            MarkdownView(text: message.response ?? "", theme: model.theme)
+                .textSelection(.enabled)
+        }
+    }
+
+    /// Follow-up input: Enter sends to the same agent with the conversation
+    /// so far (⌥↵ for a new line). Waits while an answer is still coming.
+    private func replyBox(_ message: AssistantMessage) -> some View {
+        let waiting = message.status == .pending
+        let canSend = !waiting && !model.assistantReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return HStack(alignment: .bottom, spacing: 6) {
+            TextField(waiting ? "Waiting for \(message.agent)…"
+                      : message.status == .failed ? "Ask again…" : "Reply to \(message.agent)…",
+                      text: $model.assistantReply, axis: .vertical)
+                .textFieldStyle(.plain)
+                .lineLimit(1...5)
+                .font(model.theme.font(.body))
+                .foregroundStyle(model.theme.textColor)
+                .focused($replyFocused)
+            Button {
+                model.submitAssistantReply()
+            } label: {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(canSend
+                                     ? AnyShapeStyle(Color.accentColor)
+                                     : AnyShapeStyle(model.theme.textColor.alpha(0.25)))
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSend)
+            .help("Send (↵)")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(model.theme.secondaryBackground.alpha(0.7))
+        )
+        .contentShape(Rectangle())
+        .onTapGesture { replyFocused = true }
     }
 }
 
@@ -218,11 +294,12 @@ private struct AssistantRow: View {
                 .foregroundStyle(model.theme.textColor.alpha(0.8))
                 .frame(width: 16)
             VStack(alignment: .leading, spacing: 1) {
-                Text(message.request)
+                Text(message.title)
                     .font(model.theme.font(.body))
                     .foregroundStyle(model.theme.textColor)
                     .lineLimit(1)
-                Text(message.agent)
+                Text(message.history.isEmpty ? message.agent
+                     : "\(message.agent) · \(message.history.count + 1) messages")
                     .font(model.theme.font(.footnote))
                     .foregroundStyle(model.theme.textColor.alpha(0.45))
                     .lineLimit(1)
