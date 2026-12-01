@@ -410,6 +410,18 @@ final class LauncherModel: ObservableObject {
         onLayoutChanged?()
     }
 
+    /// Tab on a highlighted trigger suggestion ("/to" → "/todo ", "/her" →
+    /// "/hermes "): fills the search bar with the full trigger (trailing
+    /// space included) so the content can be typed right away. Returns true
+    /// when the key was consumed.
+    @discardableResult
+    func completeWithTab() -> Bool {
+        guard page == .main, !actionPanelOpen,
+              let text = selectedItem?.completionText else { return false }
+        query = text
+        return true
+    }
+
     private func emptyQueryResults() -> [ResultItem] {
         switch config.mainPage {
         case .favourites:
@@ -618,7 +630,8 @@ final class LauncherModel: ObservableObject {
             guard m.hasPrefix(lowered), lowered != m else { return }
             suggestions.append((title, ResultItem(id: "trigger-\(title)-\(symbol)",
                                                   title: title, subtitle: subtitle,
-                                                  icon: .symbol(symbol), action: action ?? .display)))
+                                                  icon: .symbol(symbol), action: action ?? .display,
+                                                  completionText: match)))
         }
 
         let tcPrefix = config.tcPrefix.trimmingCharacters(in: .whitespaces)
@@ -1289,7 +1302,10 @@ final class LauncherModel: ObservableObject {
         case .main:
             if query.isEmpty { return config.mainPage.displayName }
             let count = results.count
-            return count == 1 ? "1 result found" : count == 0 ? "No results found" : "\(count) results found"
+            let countText = count == 1 ? "1 result found"
+                : count == 0 ? "No results found" : "\(count) results found"
+            // Trigger suggestions announce Tab completion while it applies.
+            return selectedItem?.completionText != nil ? countText + " · Tab completes" : countText
         case .clipboard: return "Clipboard history"
         case .extension: return selectedItem?.title ?? ""
         case .assistant: return "Assistant inbox"

@@ -126,6 +126,10 @@ struct ResultItem: Identifiable, Equatable {
     // First is the primary (↵) action.
     var actions: [ItemAction]
     var searchName: String?   // ranking/favourites key (apps, builtins, shells)
+    // What Tab fills into the search bar when the row is highlighted — set
+    // on trigger-suggestion rows (full trigger, trailing space included).
+    // nil = Tab does nothing for this row.
+    var completionText: String?
 
     var action: ResultAction { actions.first?.kind ?? .display }
 
@@ -137,9 +141,11 @@ struct ResultItem: Identifiable, Equatable {
          icon: ResultIcon = .none,
          favorite: Bool = false,
          searchName: String? = nil,
-         action: ResultAction) {
+         action: ResultAction,
+         completionText: String? = nil) {
         self.init(id: id, title: title, subtitle: subtitle, icon: icon, favorite: favorite,
-                  searchName: searchName, actions: [ItemAction(kind: action)])
+                  searchName: searchName, actions: [ItemAction(kind: action)],
+                  completionText: completionText)
     }
 
     init(id: String,
@@ -148,7 +154,8 @@ struct ResultItem: Identifiable, Equatable {
          icon: ResultIcon = .none,
          favorite: Bool = false,
          searchName: String? = nil,
-         actions: [ItemAction]) {
+         actions: [ItemAction],
+         completionText: String? = nil) {
         self.id = id
         self.title = title
         self.subtitle = subtitle
@@ -156,6 +163,7 @@ struct ResultItem: Identifiable, Equatable {
         self.favorite = favorite
         self.searchName = searchName
         self.actions = actions
+        self.completionText = completionText
     }
 }
 

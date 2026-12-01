@@ -333,6 +333,9 @@ final class PanelController: NSObject, NSWindowDelegate {
         case 53: // escape
             model.escPressed()
             return nil
+        case 48: // tab — complete the highlighted trigger ("/to" → "/todo ")
+            if model.completeWithTab() { return nil }
+            return event
         case 35 where ctrl: // ctrl+p
             model.moveSelection(-1)
             return nil

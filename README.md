@@ -188,8 +188,10 @@ triggers, or these keys): `assistantPrefix` (default `/` — `"/alias question"`
 routes to that agent), `notesInboxPrefix` / `notesWordPrefix` /
 `notesNotePrefix` (default `/todo `, `/word `, `/note `; empty disables — todo/thought,
 vocabulary and titled-note capture) and `tcPrefix` (default `/tc`). Typing a
-partial trigger lists suggestions with the command as the row title; ↵/click
-runs the command — capture and assistant triggers complete into the search
+partial trigger lists suggestions with the command as the row title; Tab
+completes the highlighted suggestion into the search bar (trailing space
+included, so content typing starts right away), ↵/click runs the command —
+capture and assistant triggers complete into the search
 bar, the TC trigger opens its reader (a filter typed after `/tc` carries
 over). The `/tc`
 feed also reads `tcCookiePath`, `tcAuthor`, `tcRootSpaceID`, `tcSpaces`
