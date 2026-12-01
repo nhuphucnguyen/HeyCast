@@ -81,8 +81,8 @@ pure Apple frameworks so every feature leans on the platform directly.
     bar icon) until you read it
   - `heycast://ask?text=…&agent=alias` does the same from scripts
   - images: ⌘V pastes a screenshot from the clipboard (a chip under the
-    search bar acknowledges it, ⌘V replaces, ✕ removes); a screenshot
-    sitting on the clipboard is attached automatically. Requires a
+    search bar acknowledges it, ⌘V replaces, ✕ removes); only a pasted
+    image is sent — one merely sitting on the clipboard is not. Requires a
     vision-capable model — wellknown presets pick multimodal models that
     read screenshots on their own endpoint; custom agents can configure
     an optional vision model + base URL (z.ai's `glm-5.3-flash` accepts

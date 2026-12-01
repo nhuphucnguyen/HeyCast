@@ -14,8 +14,8 @@ final class AssistantService {
     private var inFlight: Set<Int64> = []
 
     @discardableResult
-    /// `imageData` is the explicit attachment (⌘V paste or clipboard
-    /// auto-attach, decided by the caller).
+    /// `imageData` is the explicit attachment (⌘V paste,
+    /// decided by the caller).
     func send(agent: AgentConfig, text: String, imageData: Data?) -> Int64? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }

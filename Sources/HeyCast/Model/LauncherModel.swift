@@ -28,8 +28,7 @@ final class LauncherModel: ObservableObject {
     /// Pending hover selection — see hoverSelectClipboardRow(_:).
     private var clipboardHoverTask: Task<Void, Never>?
     private var clipboardHoverIndex: Int?
-    /// Image pasted with ⌘V (or auto-attached from the clipboard) that rides
-    /// along with the next agent question.
+    /// Image pasted with ⌘V that rides along with the next agent question.
     @Published var pendingImage: Data? = nil
     @Published private(set) var showFavoriteHint = false
     /// Human-readable problem with the configured hotkeys (invalid syntax or
@@ -1051,10 +1050,11 @@ final class LauncherModel: ObservableObject {
         pendingImage = nil
     }
 
-    /// Explicit ⌘V attachment wins; otherwise a screenshot sitting on the
-    /// clipboard auto-attaches (the "copy → ask" flow).
+    /// Only an explicit ⌘V attachment (shown by the chip) is sent. Whatever
+    /// image happens to sit on the clipboard is never attached on its own —
+    /// an old screenshot there would ride along with every text question.
     private func nextAgentImage() -> Data? {
-        let image = pendingImage ?? ClipboardService.clipboardImagePNG()
+        let image = pendingImage
         pendingImage = nil
         return image
     }
