@@ -56,6 +56,8 @@ struct AgentConfig: Codable, Equatable {
     var apiKey: String? = nil           // Bearer / x-api-key; oauth: phase 2
     var visionModel: String? = nil      // used when a screenshot is attached
     var visionBaseURL: String? = nil    // e.g. z.ai vision lives on the general endpoint
+    var provider: String? = nil         // wellknown preset id (see WellknownProviders); nil = manual
+    var reasoningEffort: String? = nil  // "low" | "high" | "max"; nil = provider decides
 }
 
 // Tolerant decoding (see notes on Config) lives in an extension so the
@@ -73,6 +75,8 @@ extension AgentConfig {
         if let v = try c.decodeIfPresent(String.self, forKey: .apiKey) { apiKey = v }
         if let v = try c.decodeIfPresent(String.self, forKey: .visionModel) { visionModel = v }
         if let v = try c.decodeIfPresent(String.self, forKey: .visionBaseURL) { visionBaseURL = v }
+        if let v = try c.decodeIfPresent(String.self, forKey: .provider) { provider = v }
+        if let v = try c.decodeIfPresent(String.self, forKey: .reasoningEffort) { reasoningEffort = v }
     }
 }
 

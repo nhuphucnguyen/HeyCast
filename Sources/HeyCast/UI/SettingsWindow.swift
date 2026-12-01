@@ -430,30 +430,87 @@ struct SettingsView: View {
     var takenAliases: Set<String>
     var onSave: (AgentConfig) -> Void
 
+    /// Picker value for the reasoning-effort row. providerDefault sends no
+    /// reasoning_effort field, so the provider's own default applies
+    /// (Z.AI Coding Plan defaults to max).
+    enum ReasoningChoice: String, CaseIterable {
+        case providerDefault = "default"
+        case low = "low"
+        case high = "high"
+        case max = "max"
+
+        init(agentValue: String?) {
+            self = ReasoningChoice(rawValue: agentValue ?? "") ?? .providerDefault
+        }
+        var agentValue: String? { self == .providerDefault ? nil : rawValue }
+        var label: String {
+            switch self {
+            case .providerDefault: return "Provider default"
+            case .low: return "Low"
+            case .high: return "High"
+            case .max: return "Max"
+            }
+        }
+    }
+
     init(existing: AgentConfig? = nil, takenAliases: Set<String>,
          onSave: @escaping (AgentConfig) -> Void) {
         self.existing = existing
         self.takenAliases = takenAliases
         self.onSave = onSave
+        _providerID = State(initialValue: existing?.provider)
         _name = State(initialValue: existing?.name ?? "")
         _alias = State(initialValue: existing?.alias ?? "")
         _type = State(initialValue: existing?.type ?? "openai")
         _baseURL = State(initialValue: existing?.baseURL ?? "")
         _modelOrTool = State(initialValue: existing?.model ?? existing?.tool ?? "")
+        _reasoning = State(initialValue: ReasoningChoice(agentValue: existing?.reasoningEffort))
         _visionModel = State(initialValue: existing?.visionModel ?? "")
         _visionBaseURL = State(initialValue: existing?.visionBaseURL ?? "")
     }
 
     @Environment(\.dismiss) private var dismiss
+    @State private var providerID: String? = nil   // nil = custom/manual
     @State private var name = ""
     @State private var alias = ""
     @State private var type = "openai"
     @State private var baseURL = ""
     @State private var modelOrTool = ""
     @State private var apiKey = ""
+    @State private var reasoning = ReasoningChoice.providerDefault
     @State private var visionModel = ""
     @State private var visionBaseURL = ""
     @FocusState private var nameFocused: Bool
+
+    private var preset: WellknownProvider? {
+        WellknownProviders.provider(id: providerID)
+    }
+    /// Curated picker options; keeps a stored model selectable even if it
+    /// later disappears from the preset list.
+    private var presetModelOptions: [WellknownModel] {
+        guard let preset else { return [] }
+        var list = preset.models
+        if !modelOrTool.isEmpty, !list.contains(where: { $0.id == modelOrTool }) {
+            list.insert(WellknownModel(id: modelOrTool, supportsVision: false,
+                                       supportsReasoningEffort: false), at: 0)
+        }
+        return list
+    }
+    private var selectedPresetModel: WellknownModel? {
+        presetModelOptions.first { $0.id == modelOrTool }
+    }
+
+    /// Switching provider applies the preset synchronously (inside the
+    /// binding set) so the model picker never renders with a selection that
+    /// isn't among its options.
+    private func applyPreset(_ id: String?) {
+        guard let preset = WellknownProviders.provider(id: id) else { return }
+        type = preset.type
+        baseURL = preset.baseURL
+        if !preset.models.contains(where: { $0.id == modelOrTool }) {
+            modelOrTool = preset.models.first?.id ?? ""
+        }
+    }
 
     private var aliasClean: String {
         alias.trimmingCharacters(in: .whitespaces).lowercased()
@@ -487,6 +544,10 @@ struct SettingsView: View {
         }
     }
 
+    private func modelLabel(_ model: WellknownModel) -> String {
+        model.supportsVision ? "\(model.id) — vision" : model.id
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(existing == nil ? "Add Agent" : "Edit Agent").font(.headline)
@@ -504,41 +565,92 @@ struct SettingsView: View {
                         .disableAutocorrection(true)
                 }
             }
-            field("Type") {
-                Picker("", selection: $type) {
-                    Text("OpenAI-compatible").tag("openai")
-                    Text("Anthropic").tag("anthropic")
-                    Text("MCP server").tag("mcp")
+            // Inline dropdown — one compact row instead of a full-width
+            // segmented control.
+            HStack(spacing: 6) {
+                Text("Provider").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                Picker("", selection: Binding(
+                    get: { providerID },
+                    set: { providerID = $0; applyPreset($0) })) {
+                    ForEach(WellknownProviders.all, id: \.id) { provider in
+                        Text(provider.displayName).tag(Optional(provider.id))
+                    }
+                    Text("Custom").tag(Optional<String>.none)
                 }
-                .pickerStyle(.segmented)
+                .pickerStyle(.menu)
                 .labelsHidden()
+                .fixedSize()
+                Spacer()
             }
-            field(type == "mcp" ? "Endpoint URL" : "Base URL") {
-                TextField(type == "mcp"
-                          ? "https://hermes.example.com/mcp"
-                          : (type == "anthropic" ? "https://api.anthropic.com" : "https://api.openai.com/v1"),
-                          text: $baseURL)
-                    .textFieldStyle(.roundedBorder)
-            }
-            field(type == "mcp" ? "Tool to call — optional" : "Model") {
-                TextField(type == "mcp"
-                          ? "leave empty to use the first listed tool"
-                          : (type == "anthropic" ? "claude-sonnet-4-5" : "glm-5.3, gpt-4o-mini, …"),
-                          text: $modelOrTool)
-                    .textFieldStyle(.roundedBorder)
+            if let preset {
+                Text(preset.note)
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                field("Endpoint") {
+                    TextField("", text: .constant(preset.baseURL))
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(true)
+                }
+                field("Model") {
+                    Picker("", selection: $modelOrTool) {
+                        ForEach(presetModelOptions, id: \.id) { model in
+                            Text(modelLabel(model)).tag(model.id)
+                        }
+                    }
+                    .labelsHidden()
+                }
+                if selectedPresetModel?.supportsReasoningEffort == true {
+                    field("Reasoning effort") {
+                        Picker("", selection: $reasoning) {
+                            ForEach(ReasoningChoice.allCases, id: \.self) { choice in
+                                Text(choice.label).tag(choice)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+                }
+            } else {
+                field("Type") {
+                    Picker("", selection: $type) {
+                        Text("OpenAI-compatible").tag("openai")
+                        Text("Anthropic").tag("anthropic")
+                        Text("MCP server").tag("mcp")
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+                field(type == "mcp" ? "Endpoint URL" : "Base URL") {
+                    TextField(type == "mcp"
+                              ? "https://hermes.example.com/mcp"
+                              : (type == "anthropic" ? "https://api.anthropic.com" : "https://api.openai.com/v1"),
+                              text: $baseURL)
+                        .textFieldStyle(.roundedBorder)
+                }
+                field(type == "mcp" ? "Tool to call — optional" : "Model") {
+                    TextField(type == "mcp"
+                              ? "leave empty to use the first listed tool"
+                              : (type == "anthropic" ? "claude-sonnet-4-5" : "glm-5.3, gpt-4o-mini, …"),
+                              text: $modelOrTool)
+                        .textFieldStyle(.roundedBorder)
+                }
             }
             field("API Key") {
-                SecureField(existing?.apiKey != nil ? "Saved — leave empty to keep it" : "Bearer token",
+                SecureField(existing?.apiKey != nil
+                            ? "Saved — leave empty to keep it"
+                            : (preset?.keyPlaceholder ?? "Bearer token"),
                             text: $apiKey)
                     .textFieldStyle(.roundedBorder)
             }
-            field("Vision model — optional, used when a screenshot is attached") {
-                TextField("e.g. glm-4.6v, gpt-4o (must support images)", text: $visionModel)
-                    .textFieldStyle(.roundedBorder)
-            }
-            field("Vision base URL — optional, if vision lives on another endpoint") {
-                TextField("e.g. https://api.z.ai/api/paas/v4", text: $visionBaseURL)
-                    .textFieldStyle(.roundedBorder)
+            if preset == nil {
+                field("Vision model — optional, used when a screenshot is attached") {
+                    TextField("e.g. glm-4.6v, gpt-4o (must support images)", text: $visionModel)
+                        .textFieldStyle(.roundedBorder)
+                }
+                field("Vision base URL — optional, if vision lives on another endpoint") {
+                    TextField("e.g. https://api.z.ai/api/paas/v4", text: $visionBaseURL)
+                        .textFieldStyle(.roundedBorder)
+                }
             }
 
             HStack {
@@ -551,6 +663,15 @@ struct SettingsView: View {
                 Button(existing == nil ? "Add" : "Save") {
                     var base = baseURL.trimmingCharacters(in: .whitespaces)
                     if type == "anthropic", base.isEmpty { base = "https://api.anthropic.com" }
+                    // Presets send reasoning_effort only for models that
+                    // honor it; custom agents keep whatever config.json has.
+                    let reasoningValue: String?
+                    if preset != nil {
+                        reasoningValue = (selectedPresetModel?.supportsReasoningEffort == true)
+                            ? reasoning.agentValue : nil
+                    } else {
+                        reasoningValue = existing?.reasoningEffort
+                    }
                     onSave(AgentConfig(
                         name: name.trimmingCharacters(in: .whitespaces),
                         alias: aliasClean,
@@ -561,8 +682,15 @@ struct SettingsView: View {
                         // Empty key field keeps the stored one (masked fields
                         // can't echo secrets back).
                         apiKey: apiKey.isEmpty ? existing?.apiKey : apiKey,
-                        visionModel: visionModel.isEmpty ? existing?.visionModel : visionModel,
-                        visionBaseURL: visionBaseURL.isEmpty ? existing?.visionBaseURL : visionBaseURL))
+                        // Presets use one multimodal model on one endpoint, so
+                        // the separate vision fields are cleared.
+                        visionModel: preset != nil ? nil : (visionModel.isEmpty ? existing?.visionModel : visionModel),
+                        visionBaseURL: preset != nil ? nil : (visionBaseURL.isEmpty ? existing?.visionBaseURL : visionBaseURL),
+                        // The picker state is the truth: switching to Custom
+                        // clears the preset link; unknown ids hand-written in
+                        // config.json survive an edit round-trip.
+                        provider: providerID,
+                        reasoningEffort: reasoningValue))
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)

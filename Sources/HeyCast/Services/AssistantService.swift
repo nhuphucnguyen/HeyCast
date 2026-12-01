@@ -40,8 +40,12 @@ final class AssistantService {
         }
         Task { [weak self] in
             guard let self else { return }
+            // One inbox message = one conversation for session-aware
+            // providers; the row id keeps retries in the same session.
+            let sessionID = "heycast-\(id)"
             do {
-                let response = try await Self.perform(agent: agent, question: text, imageData: imageData, onDelta: stream)
+                let response = try await Self.perform(agent: agent, question: text, imageData: imageData,
+                                                      onDelta: stream, sessionID: sessionID)
                 self.store.updateResponse(id: id, response: response)
                 self.streamBuffers[id] = nil
                 NotificationService.shared.post(title: "\(agent.name) responded",
@@ -52,7 +56,8 @@ final class AssistantService {
                 if imageData != nil, Self.isModalityError(error.localizedDescription) {
                     self.store.reset(id: id)
                     do {
-                        let response = try await Self.perform(agent: agent, question: text, imageData: nil, onDelta: stream)
+                        let response = try await Self.perform(agent: agent, question: text, imageData: nil,
+                                                              onDelta: stream, sessionID: sessionID)
                         let note = "Image not sent — \(agent.name) rejected it; answered text-only."
                         self.store.updateResponse(id: id, response: response, note: note)
                         self.streamBuffers[id] = nil
@@ -106,12 +111,20 @@ final class AssistantService {
 
     // MARK: - agents
 
+    /// Identifies HeyCast to providers that expect a client user agent
+    /// (OpenCode Go rejects generic SDK/HTTP-library agents as abuse-prone).
+    static let userAgent: String = {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+        return "HeyCast/\(version)"
+    }()
+
     static func perform(agent: AgentConfig, question: String, imageData: Data?,
-                        onDelta: @escaping (String) -> Void) async throws -> String {
+                        onDelta: @escaping (String) -> Void,
+                        sessionID: String) async throws -> String {
         switch agent.type.lowercased() {
         case "anthropic": return try await callAnthropic(agent: agent, question: question, imageData: imageData, onDelta: onDelta)
         case "mcp": return try await callMCP(agent: agent, question: question)
-        default: return try await callOpenAI(agent: agent, question: question, imageData: imageData, onDelta: onDelta)
+        default: return try await callOpenAI(agent: agent, question: question, imageData: imageData, onDelta: onDelta, sessionID: sessionID)
         }
     }
 
@@ -121,10 +134,11 @@ final class AssistantService {
     /// falls back to parsing a plain JSON body if the provider ignores
     /// stream:true.
     private static func callOpenAI(agent: AgentConfig, question: String,
-                                   imageData: Data?, onDelta: @escaping (String) -> Void) async throws -> String {
-        // Image requests may target a vision-specific model/endpoint (e.g.
-        // z.ai's coding endpoint is text-only; vision lives on the general
-        // endpoint with a vision model like glm-4.6v).
+                                   imageData: Data?, onDelta: @escaping (String) -> Void,
+                                   sessionID: String) async throws -> String {
+        // Image requests may target a vision-specific model/endpoint (set up
+        // for custom agents; wellknown provider presets use one multimodal
+        // model, so both stay empty for them).
         var endpoint = agent.baseURL
         var model = agent.model ?? "gpt-4o-mini"
         if imageData != nil {
@@ -138,6 +152,15 @@ final class AssistantService {
         if let key = agent.apiKey, !key.isEmpty {
             request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         }
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        // OpenCode Go requires a stable per-conversation session id for
+        // routing/prompt caching (docs/console/go → "Where can I use it?").
+        // Each fire-and-forget message is one conversation; retries keep the
+        // same id. Matches the wellknown preset and hand-pointed agents.
+        if agent.provider?.lowercased() == "opencode-go"
+            || endpoint.lowercased().contains("opencode.ai/inference") {
+            request.setValue(sessionID, forHTTPHeaderField: "x-opencode-session")
+        }
         var userContent: Any = question
         if let imageData {
             // Multimodal: text + image part (base64 data URI).
@@ -147,11 +170,17 @@ final class AssistantService {
                     ["url": "data:image/png;base64,\(imageData.base64EncodedString())"]],
             ]
         }
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "model": model,
             "messages": [["role": "user", "content": userContent]],
             "stream": true,
         ]
+        // Reasoning effort (low/high/max). Z.AI's Coding Plan maps these 1:1;
+        // other OpenAI-compatible providers honor or ignore the field. Only
+        // sent when the agent names an explicit effort.
+        if let effort = agent.reasoningEffort, !effort.isEmpty {
+            body["reasoning_effort"] = effort
+        }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let (bytes, _) = try await URLSession.shared.bytes(for: request)
@@ -211,6 +240,7 @@ final class AssistantService {
             request.setValue(key, forHTTPHeaderField: "x-api-key")
         }
         request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         var userContent: Any = question
         if let imageData {
             userContent = [
@@ -285,6 +315,7 @@ final class AssistantService {
             if let key = agent.apiKey, !key.isEmpty {
                 request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
             }
+            request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
             if let sessionID {
                 request.setValue(sessionID, forHTTPHeaderField: "Mcp-Session-Id")
             }

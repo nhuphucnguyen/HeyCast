@@ -70,8 +70,8 @@ pure Apple frameworks so every feature leans on the platform directly.
   every 15 minutes. When the session expires (401) the feed says so with
   re-export instructions instead of failing silently.
 - Assistant — fire-and-forget AI requests with an inbox. Configure agents
-  (Hermes, any OpenAI-compatible API, the Anthropic API, or an MCP
-  streamable-HTTP server) in Settings → Assistant, then:
+  (wellknown providers, Hermes, any OpenAI-compatible API, the Anthropic
+  API, or an MCP streamable-HTTP server) in Settings → Assistant, then:
   - `/alias your question` + Enter from anywhere (assistant trigger,
     configurable — "@" style also works), or ⌘↵ for the default
     agent, or type + Enter on the Assistant page
@@ -83,21 +83,38 @@ pure Apple frameworks so every feature leans on the platform directly.
   - images: ⌘V pastes a screenshot from the clipboard (a chip under the
     search bar acknowledges it, ⌘V replaces, ✕ removes); a screenshot
     sitting on the clipboard is attached automatically. Requires a
-    vision-capable model — configure an optional vision model + base
-    URL per agent (z.ai's `glm-5.3-flash` accepts images on the coding
-    endpoint itself; text-only endpoints need a vision model on e.g.
-    `https://api.z.ai/api/paas/v4`). If the model rejects images,
-    HeyCast retries text-only and says so
+    vision-capable model — wellknown presets pick multimodal models that
+    read screenshots on their own endpoint; custom agents can configure
+    an optional vision model + base URL (z.ai's `glm-5.3-flash` accepts
+    images on the coding endpoint itself; text-only endpoints need a
+    vision model on e.g. `https://api.z.ai/api/paas/v4`). If the model
+    rejects images, HeyCast retries text-only and says so
   - failed requests get a Retry button
+
+  The agent form offers provider presets — pick one, paste its key, choose
+  a model:
+
+  | Provider | Endpoint (filled automatically) | Models |
+  | --- | --- | --- |
+  | Z.AI Coding Plan | `https://api.z.ai/api/coding/paas/v4` | `glm-5.4`, `glm-5.3-flash` (both vision; reasoning effort low / high / max) |
+  | OpenCode Go | `https://opencode.ai/inference/go/openai/v1` | curated list, e.g. `glm-5.3-flash`, `deepseek-v4.1-flash`, `kimi-k3.1-pro`, free models |
+
+  "Custom" keeps every field manual. A Z.AI **Coding Plan key is a separate
+  key type** from regular Z.AI API keys (create it under Personal Coding
+  Plan → Plan Overview); OpenCode Go keys start with `oc_sk_`.
 
   ```json
   "agents": [
     { "name": "Hermes", "alias": "hermes", "type": "mcp",
       "baseURL": "https://hermes.example.com/mcp", "apiKey": "…" },
+    { "name": "GLM", "alias": "glm", "type": "openai",
+      "provider": "zai-coding-plan",
+      "baseURL": "https://api.z.ai/api/coding/paas/v4",
+      "model": "glm-5.4", "reasoningEffort": "high", "apiKey": "…" },
     { "name": "GPT", "alias": "gpt", "type": "openai",
       "baseURL": "https://api.openai.com/v1", "model": "gpt-4o-mini", "apiKey": "sk-…" }
   ],
-  "defaultAgent": "hermes"
+  "defaultAgent": "glm"
   ```
 
   API keys live in config.json for now (Keychain storage and OAuth for
