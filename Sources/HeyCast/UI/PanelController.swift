@@ -6,6 +6,20 @@ import SwiftUI
 /// active and its caret is never disturbed (see styleMask in PanelController).
 final class LauncherPanel: NSPanel {
     override var canBecomeKey: Bool { true }
+
+    /// Set by the assistant page's drag handle while it moves the panel.
+    var isUserDragging = false
+
+    /// AppKit keeps a titled window's (hidden) titlebar below the menu bar of
+    /// the screen it's on. While dragging, clamp against the screen under the
+    /// pointer instead — otherwise a panel at the top of a lower display
+    /// can't be dragged up onto the display stacked above it.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        guard isUserDragging else { return super.constrainFrameRect(frameRect, to: screen) }
+        let mouse = NSEvent.mouseLocation
+        let target = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? screen
+        return super.constrainFrameRect(frameRect, to: target)
+    }
 }
 
 /// Liquid Glass background for macOS 26+: the system glass material.
@@ -198,6 +212,9 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     private func positionPanelIfNeeded() {
+        // Already on screen (e.g. another question sent from the assistant
+        // page): keep the current — possibly user-dragged — position.
+        if panel.isVisible { return }
         guard let screen = screenWithMouse() else { return }
         let size = model.desiredWindowSize
         let frame = anchoredFrame(size: size, location: model.config.windowLocation, screen: screen)
@@ -454,6 +471,10 @@ final class PanelController: NSObject, NSWindowDelegate {
         if let key = NSApp.keyWindow, key != panel, key.identifier == NSUserInterfaceItemIdentifier("HeyCastSettings") {
             return
         }
+        // Pinned assistant: stay on screen while the user works elsewhere so
+        // the response can be watched streaming in. Esc and the toggle
+        // hotkey still hide the panel (they call model.hide() directly).
+        if model.page == .assistant, model.assistantPinned { return }
         if model.panelIsVisible {
             model.hide()
         }

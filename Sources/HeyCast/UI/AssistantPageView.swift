@@ -18,49 +18,84 @@ struct AssistantPageView: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            VStack(spacing: 2) {
-                if messages.isEmpty {
-                    Text("Ask an agent — type a question and press Enter.\nConfigure agents in Settings → Assistant.")
-                        .font(model.theme.font(.body))
-                        .foregroundStyle(model.theme.textColor.alpha(0.5))
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            LazyVStack(spacing: 2) {
-                                ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-                                    AssistantRow(model: model, message: message,
-                                                 isSelected: index == model.selectedIndex)
-                                        .id(message.id)
-                                        .onTapGesture {
-                                            model.selectedIndex = index
-                                            model.openAssistantMessage(message)
-                                        }
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                // Grip — PanelDragHandle (AppKit) moves the panel, tracking
+                // the pointer in screen coordinates (see its doc comment).
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(model.theme.textColor.alpha(0.4))
+                    .frame(width: 44, height: 16)
+                    .overlay(PanelDragHandle())
+                    .help("Drag to move the panel")
+                Spacer()
+                pinButton
+            }
+            .padding(.horizontal, 12)
+
+            HStack(spacing: 0) {
+                VStack(spacing: 2) {
+                    if messages.isEmpty {
+                        Text("Ask an agent — type a question and press Enter.\nConfigure agents in Settings → Assistant.")
+                            .font(model.theme.font(.body))
+                            .foregroundStyle(model.theme.textColor.alpha(0.5))
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        ScrollViewReader { proxy in
+                            ScrollView {
+                                LazyVStack(spacing: 2) {
+                                    ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+                                        AssistantRow(model: model, message: message,
+                                                     isSelected: index == model.selectedIndex)
+                                            .id(message.id)
+                                            .onTapGesture {
+                                                model.selectedIndex = index
+                                                model.openAssistantMessage(message)
+                                            }
+                                    }
                                 }
                             }
-                        }
-                        .onChange(of: model.selectedIndex) { newIndex in
-                            guard messages.indices.contains(newIndex) else { return }
-                            withAnimation(.easeOut(duration: 0.1)) {
-                                proxy.scrollTo(messages[newIndex].id, anchor: .center)
+                            .onChange(of: model.selectedIndex) { newIndex in
+                                guard messages.indices.contains(newIndex) else { return }
+                                withAnimation(.easeOut(duration: 0.1)) {
+                                    proxy.scrollTo(messages[newIndex].id, anchor: .center)
+                                }
                             }
                         }
                     }
                 }
+                .frame(width: 280)
+
+                Divider()
+                    .overlay(model.theme.textColor.alpha(0.15))
+
+                detailPane
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(width: 280)
-
-            Divider()
-                .overlay(model.theme.textColor.alpha(0.15))
-
-            detailPane
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.horizontal, 12)
+            .frame(maxHeight: .infinity)
         }
-        .padding(.horizontal, 12)
-        .frame(height: 330)
     }
+
+    /// Pin: keep the panel on screen when focus moves to another app, so a
+    /// pending response can be watched while working elsewhere.
+    private var pinButton: some View {
+        Button {
+            model.assistantPinned.toggle()
+        } label: {
+            Image(systemName: model.assistantPinned ? "pin.fill" : "pin")
+                .font(.system(size: 12))
+                .foregroundStyle(model.assistantPinned
+                                 ? AnyShapeStyle(Color.accentColor)
+                                 : AnyShapeStyle(model.theme.textColor.alpha(0.45)))
+        }
+        .buttonStyle(.plain)
+        .help(model.assistantPinned
+              ? "Pinned — stays on screen when you switch apps (click to unpin)"
+              : "Pin — keep the panel open when you switch apps")
+    }
+
 
     @ViewBuilder
     private var detailPane: some View {
@@ -211,6 +246,44 @@ private struct AssistantRow: View {
         case .pending: return "clock"
         case .failed: return "exclamationmark.triangle"
         case .done: return "sparkles"
+        }
+    }
+}
+
+/// Drag handle that moves its window. Plain AppKit on purpose: it takes the
+/// mouse-down itself (also as the first click while the panel isn't key, e.g.
+/// pinned behind another app) and runs its own tracking loop, positioning the
+/// window from screen coordinates — unaffected by the window moving under
+/// the pointer, unlike view-local drag translations.
+struct PanelDragHandle: NSViewRepresentable {
+    func makeNSView(context: Context) -> HandleView { HandleView() }
+    func updateNSView(_ view: HandleView, context: Context) {}
+
+    final class HandleView: NSView {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override var mouseDownCanMoveWindow: Bool { false }
+
+        override func resetCursorRects() {
+            addCursorRect(bounds, cursor: .openHand)
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            guard let window else { return }
+            let startMouse = NSEvent.mouseLocation
+            let startOrigin = window.frame.origin
+            let panel = window as? LauncherPanel
+            panel?.isUserDragging = true
+            NSCursor.closedHand.push()
+            defer {
+                NSCursor.pop()
+                panel?.isUserDragging = false
+            }
+            while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+                let mouse = NSEvent.mouseLocation
+                window.setFrameOrigin(NSPoint(x: startOrigin.x + mouse.x - startMouse.x,
+                                              y: startOrigin.y + mouse.y - startMouse.y))
+                if next.type == .leftMouseUp { break }
+            }
         }
     }
 }

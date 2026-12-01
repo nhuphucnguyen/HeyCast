@@ -122,6 +122,10 @@ final class LauncherModel: ObservableObject {
     // MARK: - window control
 
     @Published private(set) var panelIsVisible = false
+    /// Assistant page pin: keep the panel on screen when focus moves to
+    /// another app, so a streaming response can be watched while working
+    /// elsewhere. Cleared whenever the panel hides.
+    @Published var assistantPinned = false
 
     func toggle() {
         if panelIsVisible { hide() } else { show() }
@@ -157,6 +161,7 @@ final class LauncherModel: ObservableObject {
 
     func hide() {
         panelIsVisible = false
+        assistantPinned = false
         closeActionPanel()
         extensionPage?.didDisappear()
         cancelClipboardHover()
