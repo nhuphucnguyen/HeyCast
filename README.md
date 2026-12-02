@@ -79,6 +79,9 @@ pure Apple frameworks so every feature leans on the platform directly.
     in live; leave with Esc and the answer still arrives as a macOS
     notification, waiting in the inbox (unread dot + badge on the menu
     bar icon) until you read it
+  - each inbox entry is a conversation: the reply box under it sends a
+    follow-up to the same agent with the earlier turns as context (Enter
+    sends, ⌥↵ adds a line); the search bar still starts a new one
   - `heycast://ask?text=…&agent=alias` does the same from scripts
   - images: ⌘V pastes a screenshot from the clipboard (a chip under the
     search bar acknowledges it, ⌘V replaces, ✕ removes); only a pasted
@@ -90,7 +93,9 @@ pure Apple frameworks so every feature leans on the platform directly.
     vision model on e.g. `https://api.z.ai/api/paas/v4`). If the model
     rejects images, HeyCast retries text-only and says so
   - on the Assistant page the panel drags like a window — by any empty
-    area (margins, gaps, footer) or the ⠿ grip (top-left) — and the pin button (top-right) keeps it visible when you
+    area (margins, gaps, footer) or the ≡ icon (top-left); clicking that
+    icon hides/shows the conversation list so one conversation gets the
+    full width. The pin button (top-right) keeps it visible when you
     switch to another app — leave it pinned and watch the response
     stream in while you work; Esc or the toggle hotkey still hide it,
     and unpinning happens automatically whenever the panel hides

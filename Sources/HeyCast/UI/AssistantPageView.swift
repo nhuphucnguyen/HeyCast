@@ -8,6 +8,8 @@ import AppKit
 struct AssistantPageView: View {
     @ObservedObject var model: LauncherModel
     @FocusState private var replyFocused: Bool
+    /// Conversation list collapsed so one conversation gets the full width.
+    @AppStorage("assistantListHidden") private var listHidden = false
 
     private var messages: [AssistantMessage] { model.assistantMessages }
 
@@ -16,55 +18,64 @@ struct AssistantPageView: View {
     var body: some View {
         VStack(spacing: 6) {
             HStack(spacing: 8) {
-                // Grip — PanelDragHandle (AppKit) moves the panel, tracking
-                // the pointer in screen coordinates (see its doc comment).
+                // Click shows/hides the conversation list; dragging still
+                // moves the panel — PanelDragHandle (AppKit) tracks the
+                // pointer in screen coordinates (see its doc comment).
                 Image(systemName: "line.3.horizontal")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(model.theme.textColor.alpha(0.4))
+                    .foregroundStyle(listHidden
+                                     ? AnyShapeStyle(Color.accentColor)
+                                     : AnyShapeStyle(model.theme.textColor.alpha(0.4)))
                     .frame(width: 44, height: 16)
-                    .overlay(PanelDragHandle())
-                    .help("Drag to move the panel")
+                    .overlay(PanelDragHandle {
+                        withAnimation(.easeOut(duration: 0.15)) { listHidden.toggle() }
+                    })
+                    .help(listHidden ? "Show conversations (drag to move the panel)"
+                                     : "Hide conversations (drag to move the panel)")
                 Spacer()
                 pinButton
             }
             .padding(.horizontal, 12)
 
             HStack(spacing: 0) {
-                VStack(spacing: 2) {
-                    if messages.isEmpty {
-                        Text("Ask an agent — type a question and press Enter.\nConfigure agents in Settings → Assistant.")
-                            .font(model.theme.font(.body))
-                            .foregroundStyle(model.theme.textColor.alpha(0.5))
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                        ScrollViewReader { proxy in
-                            ScrollView {
-                                LazyVStack(spacing: 2) {
-                                    ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-                                        AssistantRow(model: model, message: message,
-                                                     isSelected: index == model.selectedIndex)
-                                            .id(message.id)
-                                            .onTapGesture {
-                                                model.selectedIndex = index
-                                                model.openAssistantMessage(message)
-                                            }
+                if !listHidden {
+                    VStack(spacing: 2) {
+                        if messages.isEmpty {
+                            Text("Ask an agent — type a question and press Enter.\nConfigure agents in Settings → Assistant.")
+                                .font(model.theme.font(.body))
+                                .foregroundStyle(model.theme.textColor.alpha(0.5))
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            ScrollViewReader { proxy in
+                                ScrollView {
+                                    LazyVStack(spacing: 2) {
+                                        ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+                                            AssistantRow(model: model, message: message,
+                                                         isSelected: index == model.selectedIndex)
+                                                .id(message.id)
+                                                .onTapGesture {
+                                                    model.selectedIndex = index
+                                                    model.openAssistantMessage(message)
+                                                }
+                                        }
                                     }
                                 }
-                            }
-                            .onChange(of: model.selectedIndex) { newIndex in
-                                guard messages.indices.contains(newIndex) else { return }
-                                withAnimation(.easeOut(duration: 0.1)) {
-                                    proxy.scrollTo(messages[newIndex].id, anchor: .center)
+                                .onChange(of: model.selectedIndex) { newIndex in
+                                    guard messages.indices.contains(newIndex) else { return }
+                                    withAnimation(.easeOut(duration: 0.1)) {
+                                        proxy.scrollTo(messages[newIndex].id, anchor: .center)
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                .frame(width: 280)
+                    .frame(width: 280)
+                    .transition(.move(edge: .leading).combined(with: .opacity))
 
-                Divider()
-                    .overlay(model.theme.textColor.alpha(0.15))
+                    Divider()
+                        .overlay(model.theme.textColor.alpha(0.15))
+                }
 
                 detailPane
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -99,19 +110,22 @@ struct AssistantPageView: View {
             if let message = selected {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 12) {
                             ForEach(Array(message.history.enumerated()), id: \.offset) { index, turn in
-                                turnCard(message: message, request: turn.request, showImage: index == 0) {
+                                userBubble(message: message, request: turn.request, showImage: index == 0)
+                                agentBubble(message: message) {
                                     MarkdownView(text: turn.response, theme: model.theme)
                                         .textSelection(.enabled)
                                 }
                             }
-                            turnCard(message: message, request: message.request,
-                                     showImage: message.history.isEmpty) {
+                            userBubble(message: message, request: message.request,
+                                       showImage: message.history.isEmpty)
+                            agentBubble(message: message) {
                                 latestResponse(message)
                             }
                             Color.clear.frame(height: 1).id("bottom")
                         }
+                        .padding(.vertical, 4)
                     }
                     // Keep the newest turn in view: on open, on each
                     // follow-up, and while the answer streams in.
@@ -165,45 +179,65 @@ struct AssistantPageView: View {
                 Spacer()
             }
         }
-        .padding(.leading, 10)
+        .padding(.leading, listHidden ? 0 : 10)
         .onChange(of: replyFocused) { model.assistantReplyFocused = $0 }
         .onDisappear { model.assistantReplyFocused = false }
     }
 
-    /// One question/answer pair of the conversation.
-    private func turnCard<Answer: View>(message: AssistantMessage, request: String, showImage: Bool,
-                                        @ViewBuilder answer: () -> Answer) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("You · \(message.agent)")
-                .font(model.theme.font(.subheadlineEmphasized))
-                .foregroundStyle(model.theme.textColor.alpha(0.5))
-            Text(request)
-                .font(model.theme.font(.body))
-                .foregroundStyle(model.theme.textColor.alpha(0.8))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
-
-            // The screenshot goes with the conversation's first question.
-            if showImage, let imageData = message.imageData, let image = NSImage(data: imageData) {
-                Image(nsImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxHeight: 160)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(model.theme.textColor.alpha(0.15), lineWidth: 1)
+    /// Your side of a turn: a compact accent-tinted bubble on the right,
+    /// sized to its text, like a chat app.
+    private func userBubble(message: AssistantMessage, request: String, showImage: Bool) -> some View {
+        HStack(spacing: 0) {
+            Spacer(minLength: 64)
+            VStack(alignment: .trailing, spacing: 6) {
+                // The screenshot goes with the conversation's first question.
+                if showImage, let imageData = message.imageData, let image = NSImage(data: imageData) {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxHeight: 160)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(model.theme.textColor.alpha(0.15), lineWidth: 1)
+                        )
+                        .help("Screenshot attached to this request")
+                }
+                Text(request)
+                    .font(model.theme.font(.body))
+                    .foregroundStyle(model.theme.textColor)
+                    .multilineTextAlignment(.leading)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(Color.accentColor.opacity(model.theme.isDark ? 0.35 : 0.18))
                     )
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .help("Screenshot attached to this request")
             }
-
-            Divider().overlay(model.theme.textColor.alpha(0.15))
-
-            answer()
         }
-        .padding(8)
-        .background(RoundedRectangle(cornerRadius: 8).fill(.ultraThinMaterial))
+    }
+
+    /// The agent's side of a turn: a wide card on the left, headed by the
+    /// agent's name.
+    private func agentBubble<Answer: View>(message: AssistantMessage,
+                                           @ViewBuilder answer: () -> Answer) -> some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(message.agent, systemImage: "sparkles")
+                    .font(model.theme.font(.footnoteEmphasized))
+                    .foregroundStyle(model.theme.textColor.alpha(0.5))
+                answer()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(model.theme.textColor.alpha(model.theme.isDark ? 0.07 : 0.045))
+            )
+            Spacer(minLength: 32)
+        }
     }
 
     /// The newest turn's answer: streaming, failed or done.
@@ -248,10 +282,13 @@ struct AssistantPageView: View {
     private func replyBox(_ message: AssistantMessage) -> some View {
         let waiting = message.status == .pending
         let canSend = !waiting && !model.assistantReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let placeholder = waiting ? "Waiting for \(message.agent)…"
+            : message.status == .failed ? "Ask again…" : "Reply to \(message.agent)…"
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         return HStack(alignment: .bottom, spacing: 6) {
-            TextField(waiting ? "Waiting for \(message.agent)…"
-                      : message.status == .failed ? "Ask again…" : "Reply to \(message.agent)…",
-                      text: $model.assistantReply, axis: .vertical)
+            TextField("", text: $model.assistantReply,
+                      prompt: Text(placeholder).foregroundColor(model.theme.textColor.alpha(0.45)),
+                      axis: .vertical)
                 .textFieldStyle(.plain)
                 .lineLimit(1...5)
                 .font(model.theme.font(.body))
@@ -270,12 +307,17 @@ struct AssistantPageView: View {
             .disabled(!canSend)
             .help("Send (↵)")
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(model.theme.secondaryBackground.alpha(0.7))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        // Theme backgrounds are near-transparent white in light mode, so tint
+        // with the text color instead and outline it — visible on any theme.
+        .background(shape.fill(model.theme.textColor.alpha(model.theme.isDark ? 0.08 : 0.05)))
+        .overlay(
+            shape.strokeBorder(replyFocused ? Color.accentColor.opacity(0.8)
+                                            : model.theme.textColor.alpha(0.22),
+                               lineWidth: replyFocused ? 1.5 : 1)
         )
+        .animation(.easeOut(duration: 0.12), value: replyFocused)
         .contentShape(Rectangle())
         .onTapGesture { replyFocused = true }
     }
@@ -347,11 +389,16 @@ private struct AssistantRow: View {
 /// pinned behind another app) and runs its own tracking loop, positioning the
 /// window from screen coordinates — unaffected by the window moving under
 /// the pointer, unlike view-local drag translations.
+/// A click without movement calls `onClick` instead.
 struct PanelDragHandle: NSViewRepresentable {
+    var onClick: () -> Void = {}
+
     func makeNSView(context: Context) -> HandleView { HandleView() }
-    func updateNSView(_ view: HandleView, context: Context) {}
+    func updateNSView(_ view: HandleView, context: Context) { view.onClick = onClick }
 
     final class HandleView: NSView {
+        var onClick: () -> Void = {}
+
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override var mouseDownCanMoveWindow: Bool { false }
 
@@ -370,12 +417,20 @@ struct PanelDragHandle: NSViewRepresentable {
                 NSCursor.pop()
                 panel?.isUserDragging = false
             }
+            var moved = false
             while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
                 let mouse = NSEvent.mouseLocation
+                // A few points of jitter still counts as a click.
+                if !moved, hypot(mouse.x - startMouse.x, mouse.y - startMouse.y) < 3 {
+                    if next.type == .leftMouseUp { break }
+                    continue
+                }
+                moved = true
                 window.setFrameOrigin(NSPoint(x: startOrigin.x + mouse.x - startMouse.x,
                                               y: startOrigin.y + mouse.y - startMouse.y))
                 if next.type == .leftMouseUp { break }
             }
+            if !moved { onClick() }
         }
     }
 }
