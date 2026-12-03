@@ -13,8 +13,10 @@ extension LauncherModel {
         recordUse(of: item, action: action)
         switch action.kind {
         case let .launchApp(url, searchName):
-            NSWorkspace.shared.open(url)
+            // Close first, then launch without waiting: the synchronous
+            // NSWorkspace.open blocks the main thread until the app is up.
             afterOpen(searchName: searchName, hideWindow: true)
+            Self.launchApp(at: url)
 
         case let .askAgent(alias, text):
             sendToAgent(alias: alias, text: text)
@@ -181,6 +183,24 @@ extension LauncherModel {
     }
 
     static let actionPanelRowHeight: CGFloat = 30
+}
+
+extension LauncherModel {
+    /// Fire-and-forget launch of an .app bundle (or any URL) that returns
+    /// immediately instead of blocking until the target finishes opening.
+    static func launchApp(at url: URL) {
+        if url.pathExtension == "app" {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            NSWorkspace.shared.openApplication(at: url, configuration: config) { _, error in
+                if let error { NSLog("HeyCast: failed to open \(url.path): \(error)") }
+            }
+        } else {
+            NSWorkspace.shared.open(url, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+                if let error { NSLog("HeyCast: failed to open \(url.path): \(error)") }
+            }
+        }
+    }
 }
 
 extension LauncherModel: ExtensionContext {

@@ -163,7 +163,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             if let target = params.first(where: { $0.name == "target" })?.value?.lowercased() {
                 if let entry = model.appIndex.entry(named: target) {
-                    NSWorkspace.shared.open(URL(fileURLWithPath: entry.path))
+                    LauncherModel.launchApp(at: URL(fileURLWithPath: entry.path))
                 }
             }
         default:
