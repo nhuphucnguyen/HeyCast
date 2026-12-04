@@ -204,6 +204,8 @@ extension LauncherModel {
 }
 
 extension LauncherModel: ExtensionContext {
+    var publicConfig: Config { config.withoutSecrets }
+
     var targetApplication: NSRunningApplication? {
         frontmostApp ?? NSWorkspace.shared.frontmostApplication
     }

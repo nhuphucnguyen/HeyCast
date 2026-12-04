@@ -44,8 +44,8 @@ struct ShellCommandConfig: Codable, Equatable {
 
 /// A chat/agent endpoint reachable from the Assistant page. Hermes is one
 /// example; any OpenAI-compatible API, the Anthropic API, or an MCP
-/// streamable-HTTP server works. API keys live in config.json for now
-/// (Keychain hardening is a planned follow-up).
+/// streamable-HTTP server works. `apiKey` is held in memory only: config.json
+/// stores `apiKeyRef`, the Keychain account that holds it (see SecretStore).
 struct AgentConfig: Codable, Equatable {
     var name: String = ""               // display name, e.g. "Hermes"
     var alias: String = ""              // "@alias question" routing prefix
@@ -58,6 +58,13 @@ struct AgentConfig: Codable, Equatable {
     var visionBaseURL: String? = nil    // e.g. z.ai vision lives on the general endpoint
     var provider: String? = nil         // wellknown preset id (see WellknownProviders); nil = manual
     var reasoningEffort: String? = nil  // "low" | "high" | "max"; nil = provider decides
+    var apiKeyRef: String? = nil        // Keychain account holding apiKey
+
+    var keychainAccount: String { alias.isEmpty ? name : alias }
+
+    enum CodingKeys: String, CodingKey {
+        case name, alias, type, baseURL, model, tool, apiKey, visionModel, visionBaseURL, provider, reasoningEffort, apiKeyRef
+    }
 }
 
 // Tolerant decoding (see notes on Config) lives in an extension so the
@@ -77,6 +84,25 @@ extension AgentConfig {
         if let v = try c.decodeIfPresent(String.self, forKey: .visionBaseURL) { visionBaseURL = v }
         if let v = try c.decodeIfPresent(String.self, forKey: .provider) { provider = v }
         if let v = try c.decodeIfPresent(String.self, forKey: .reasoningEffort) { reasoningEffort = v }
+        if let v = try c.decodeIfPresent(String.self, forKey: .apiKeyRef) { apiKeyRef = v }
+    }
+
+    /// The key itself is written only when it could not go to the Keychain
+    /// (apiKeyRef is nil), so a Keychain failure never loses it.
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(name, forKey: .name)
+        try c.encode(alias, forKey: .alias)
+        try c.encode(type, forKey: .type)
+        try c.encode(baseURL, forKey: .baseURL)
+        try c.encodeIfPresent(model, forKey: .model)
+        try c.encodeIfPresent(tool, forKey: .tool)
+        try c.encodeIfPresent(visionModel, forKey: .visionModel)
+        try c.encodeIfPresent(visionBaseURL, forKey: .visionBaseURL)
+        try c.encodeIfPresent(provider, forKey: .provider)
+        try c.encodeIfPresent(reasoningEffort, forKey: .reasoningEffort)
+        try c.encodeIfPresent(apiKeyRef, forKey: .apiKeyRef)
+        if apiKeyRef == nil { try c.encodeIfPresent(apiKey, forKey: .apiKey) }
     }
 }
 
@@ -226,7 +252,33 @@ struct Config: Codable, Equatable {
     /// instead of `load()`.
     static func loadFromDisk() throws -> Config {
         guard let data = try? Data(contentsOf: fileURL) else { throw FileIssue.missing }
-        return try JSONDecoder().decode(Config.self, from: data)
+        var config = try JSONDecoder().decode(Config.self, from: data)
+        restrictPermissions(fileURL)
+        var hasPlaintextKey = false
+        for i in config.agents.indices {
+            if let key = config.agents[i].apiKey, !key.isEmpty {
+                hasPlaintextKey = true
+            } else if let ref = config.agents[i].apiKeyRef {
+                config.agents[i].apiKey = SecretStore.get(ref)
+            }
+        }
+        // Keys saved by older builds move to the Keychain right away.
+        if hasPlaintextKey { config.save() }
+        return config
+    }
+
+    /// Same config with every agent's API key removed, for extensions.
+    var withoutSecrets: Config {
+        var copy = self
+        for i in copy.agents.indices {
+            copy.agents[i].apiKey = nil
+            copy.agents[i].apiKeyRef = nil
+        }
+        return copy
+    }
+
+    private static func restrictPermissions(_ url: URL) {
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
     static func load() -> Config {
@@ -242,6 +294,7 @@ struct Config: Codable, Equatable {
             let backup = directory.appendingPathComponent("config.json.invalid")
             try? FileManager.default.removeItem(at: backup)
             try? FileManager.default.copyItem(at: fileURL, to: backup)
+            restrictPermissions(backup)
             return defaults
         }
     }
@@ -267,12 +320,27 @@ struct Config: Codable, Equatable {
         return fallback
     }
 
+    /// Writes config.json (0600) with API keys moved to the Keychain.
     func save() {
+        var stored = self
+        var accounts = Set<String>()
+        for i in stored.agents.indices {
+            let agent = stored.agents[i]
+            if let key = agent.apiKey, !key.isEmpty {
+                let account = agent.keychainAccount
+                stored.agents[i].apiKeyRef = SecretStore.set(key, for: account) ? account : nil
+            }
+            // A key that couldn't be read this session keeps its reference.
+            if let ref = stored.agents[i].apiKeyRef { accounts.insert(ref) }
+        }
+        SecretStore.removeAll(except: accounts)
+
         try? FileManager.default.createDirectory(at: Self.directory, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? encoder.encode(self) {
+        if let data = try? encoder.encode(stored) {
             try? data.write(to: Self.fileURL, options: .atomic)
+            Self.restrictPermissions(Self.fileURL)
         }
     }
 }

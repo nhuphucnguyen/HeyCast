@@ -43,8 +43,8 @@ final class FilesExtension: HeyCastExtension, ExtensionPage {
             content.sections = []
             return
         }
-        let delay = UInt64(ctx.config.debounceDelayMS) * 1_000_000
-        let searchDirs = ctx.config.searchDirs
+        let delay = UInt64(ctx.publicConfig.debounceDelayMS) * 1_000_000
+        let searchDirs = ctx.publicConfig.searchDirs
         searchTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: delay)
             guard !Task.isCancelled else { return }

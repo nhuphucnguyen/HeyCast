@@ -398,7 +398,7 @@ struct SettingsView: View {
             Section {
                 Text("Ask from anywhere: \"\(draft.assistantPrefix)alias your question\" + Enter, or ⌘↵ for the default agent. On the Assistant page, type and press Enter. The panel hides immediately; the answer arrives as a notification and waits in the Assistant inbox.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
-                Text("API keys are stored in config.json (~/Library/Application Support/HeyCast). Keep the file private; Keychain storage is planned.")
+                Text("API keys are stored in your login Keychain; config.json only references them.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
         }
