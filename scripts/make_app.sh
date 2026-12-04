@@ -1,5 +1,13 @@
 #!/bin/zsh
 # Build HeyCast and assemble a proper macOS .app bundle.
+#
+# Version: CFBundleShortVersionString comes from `git describe --tags`
+# (0.0.0+<short sha> before the first tag), CFBundleVersion from the commit
+# count.
+# Signing: ad hoc by default. Set SIGN_IDENTITY to a codesigning identity
+# from `security find-identity -v -p codesigning` (its name or SHA-1) to sign
+# with a stable identity, so privacy grants (Accessibility, Calendar,
+# AppleEvents) and Keychain access survive rebuilds.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -18,7 +26,19 @@ echo "==> using $DEVELOPER_DIR"
 APP_NAME="HeyCast"
 BUILD_DIR="build"
 APP="$BUILD_DIR/$APP_NAME.app"
-VERSION="1.0.0"
+SHORT_SHA="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+if TAG="$(git describe --tags 2>/dev/null)"; then
+    VERSION="${TAG#v}"
+else
+    VERSION="0.0.0+$SHORT_SHA"
+fi
+BUILD_NUMBER="$(git rev-list --count HEAD 2>/dev/null || echo 0)"
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+if [[ "$SIGN_IDENTITY" != "-" ]] && ! security find-identity -v -p codesigning | grep -qF -- "$SIGN_IDENTITY"; then
+    echo "error: signing identity '$SIGN_IDENTITY' not found; see: security find-identity -v -p codesigning" >&2
+    exit 1
+fi
+echo "==> version $VERSION ($BUILD_NUMBER)"
 
 echo "==> swift build (release)"
 DEVELOPER_DIR="$DEVELOPER_DIR" swift build -c release
@@ -52,7 +72,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleDisplayName</key><string>$APP_NAME</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
-    <key>CFBundleVersion</key><string>$VERSION</string>
+    <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
     <key>CFBundleIconFile</key><string>$APP_NAME</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>LSUIElement</key><true/>
@@ -75,7 +95,12 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# ad-hoc codesign so LaunchServices treats it as a normal app
-codesign --force --deep --sign - "$APP" 2>/dev/null || true
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+    echo "==> signing ad hoc (set SIGN_IDENTITY for a stable identity)"
+else
+    echo "==> signing with $SIGN_IDENTITY"
+fi
+codesign --force --deep --sign "$SIGN_IDENTITY" "$APP"
+codesign --verify --strict "$APP"
 
 echo "==> done: $APP"

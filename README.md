@@ -165,6 +165,17 @@ alone can't build it; `make_app.sh` uses the selected Xcode or the first
 open build/HeyCast.app         # LSUIElement: lives in the menu bar
 ```
 
+The version comes from `git describe --tags` (`0.0.0+<sha>` until the first
+tag) and the build number from the commit count. Builds are signed ad hoc,
+which gives the app a new code identity each time, so macOS forgets its
+Accessibility/Calendar/AppleEvents grants and asks again for Keychain access.
+To keep them, sign with a stable identity from
+`security find-identity -v -p codesigning`:
+
+```sh
+SIGN_IDENTITY="Apple Development: …" ./scripts/make_app.sh
+```
+
 Press `⌥Space` (or click the ⚡️ menu bar icon → Toggle View) to open the launcher.
 
 During development `swift run` works too (the app runs unbundled as a UIElement
