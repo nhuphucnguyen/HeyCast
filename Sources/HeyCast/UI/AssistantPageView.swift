@@ -258,10 +258,23 @@ struct AssistantPageView: View {
                 }
             }
         case .failed:
-            Text(message.error ?? "Request failed")
-                .font(model.theme.font(.body))
-                .foregroundStyle(.red.opacity(0.8))
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(message.error ?? "Request failed")
+                    .font(model.theme.font(.body))
+                    .foregroundStyle(.red.opacity(0.8))
+                if let detail = message.errorDetail, !detail.isEmpty {
+                    DisclosureGroup("Details") {
+                        Text(detail)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(model.theme.textColor.alpha(0.6))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .font(model.theme.font(.footnote))
+                    .foregroundStyle(model.theme.textColor.alpha(0.6))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         case .done:
             if let note = message.error, !note.isEmpty {
                 HStack(alignment: .top, spacing: 4) {
@@ -333,7 +346,7 @@ private struct AssistantRow: View {
         HStack(spacing: 8) {
             Image(systemName: statusIcon)
                 .font(model.theme.font(.callout))
-                .foregroundStyle(model.theme.textColor.alpha(0.8))
+                .foregroundStyle(message.status == .failed ? Color.red.opacity(0.85) : model.theme.textColor.alpha(0.8))
                 .frame(width: 16)
             VStack(alignment: .leading, spacing: 1) {
                 Text(message.title)
@@ -361,9 +374,11 @@ private struct AssistantRow: View {
                 .buttonStyle(.plain)
                 .help("Delete")
             } else if message.isUnread {
+                // Unread failures get a red dot so they don't read as answers.
                 Circle()
-                    .fill(Color.accentColor)
+                    .fill(message.status == .failed ? Color.red : Color.accentColor)
                     .frame(width: 7, height: 7)
+                    .help(message.status == .failed ? "Failed — not viewed yet" : "Unread")
             }
         }
         .padding(.horizontal, 8)

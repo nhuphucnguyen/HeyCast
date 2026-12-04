@@ -12,6 +12,8 @@ struct AssistantMessage: Identifiable, Equatable {
     let request: String
     var response: String?
     var error: String?
+    /// Raw provider text behind a failure (HTTP status and body).
+    var errorDetail: String?
     var status: Status
     let createdAt: Date
     var doneAt: Date?
@@ -67,6 +69,7 @@ final class AssistantStore: @unchecked Sendable {
         """)
         _ = execute("ALTER TABLE assistant_messages ADD COLUMN image_data BLOB")
         _ = execute("ALTER TABLE assistant_messages ADD COLUMN history TEXT")
+        _ = execute("ALTER TABLE assistant_messages ADD COLUMN error_detail TEXT")
     }
 
     deinit {
@@ -112,10 +115,10 @@ final class AssistantStore: @unchecked Sendable {
         queue.async { [weak self] in
             guard let self else { return }
             if let note {
-                exec("UPDATE assistant_messages SET response = ?, error = ?, status = 'done', done_at = ? WHERE id = ?",
+                exec("UPDATE assistant_messages SET response = ?, error = ?, error_detail = NULL, status = 'done', done_at = ? WHERE id = ?",
                      [response, note, String(Int64(Date().timeIntervalSince1970 * 1000)), String(id)])
             } else {
-                exec("UPDATE assistant_messages SET response = ?, error = NULL, status = 'done', done_at = ? WHERE id = ?",
+                exec("UPDATE assistant_messages SET response = ?, error = NULL, error_detail = NULL, status = 'done', done_at = ? WHERE id = ?",
                      [response, String(Int64(Date().timeIntervalSince1970 * 1000)), String(id)])
             }
         }
@@ -131,11 +134,12 @@ final class AssistantStore: @unchecked Sendable {
         }
     }
 
-    func updateError(id: Int64, error: String) {
+    func updateError(id: Int64, error: String, detail: String?) {
         queue.async { [weak self] in
             guard let self else { return }
-            exec("UPDATE assistant_messages SET error = ?, status = 'failed', done_at = ? WHERE id = ?",
-                 [String(error.prefix(500)), String(Int64(Date().timeIntervalSince1970 * 1000)), String(id)])
+            exec("UPDATE assistant_messages SET error = ?, error_detail = ?, status = 'failed', done_at = ? WHERE id = ?",
+                 [String(error.prefix(500)), detail.map { String($0.prefix(4000)) },
+                  String(Int64(Date().timeIntervalSince1970 * 1000)), String(id)])
         }
     }
 
@@ -147,7 +151,7 @@ final class AssistantStore: @unchecked Sendable {
         queue.async { [weak self] in
             guard let self else { return }
             exec("""
-            UPDATE assistant_messages SET history = ?, request = ?, response = NULL, error = NULL,
+            UPDATE assistant_messages SET history = ?, request = ?, response = NULL, error = NULL, error_detail = NULL,
                 status = 'pending', done_at = NULL, viewed_at = NULL WHERE id = ?
             """, [historyText, request, String(id)])
         }
@@ -157,7 +161,7 @@ final class AssistantStore: @unchecked Sendable {
     func reset(id: Int64) {
         queue.async { [weak self] in
             guard let self else { return }
-            exec("UPDATE assistant_messages SET response = NULL, error = NULL, status = 'pending', done_at = NULL WHERE id = ?",
+            exec("UPDATE assistant_messages SET response = NULL, error = NULL, error_detail = NULL, status = 'pending', done_at = NULL WHERE id = ?",
                  [String(id)])
         }
     }
@@ -209,7 +213,7 @@ final class AssistantStore: @unchecked Sendable {
         var stmt: OpaquePointer?
         let sql = """
         SELECT id, agent, request, response, error, status, created_at, done_at, viewed_at,
-               image_data IS NOT NULL, history
+               image_data IS NOT NULL, history, error_detail
         FROM assistant_messages ORDER BY created_at DESC LIMIT ?
         """
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
@@ -235,8 +239,9 @@ final class AssistantStore: @unchecked Sendable {
                let decoded = try? JSONDecoder().decode([AssistantTurn].self, from: Data(String(cString: text).utf8)) {
                 history = decoded
             }
+            let errorDetail = sqlite3_column_text(stmt, 11).map { String(cString: $0) }
             messages.append(AssistantMessage(id: id, agent: agent, request: request, response: response,
-                                             error: error, status: status, createdAt: created,
+                                             error: error, errorDetail: errorDetail, status: status, createdAt: created,
                                              doneAt: doneAt, viewedAt: viewedAt, hasImage: hasImage,
                                              history: history))
         }
@@ -253,12 +258,16 @@ final class AssistantStore: @unchecked Sendable {
         return Int(sqlite3_column_int64(stmt, 0))
     }
 
-    private func exec(_ sql: String, _ args: [String]) {
+    private func exec(_ sql: String, _ args: [String?]) {
         var stmt: OpaquePointer?
         guard let db, sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
         defer { sqlite3_finalize(stmt) }
         for (index, arg) in args.enumerated() {
-            sqlite3_bind_text(stmt, Int32(index + 1), arg, -1, SQLITE_TRANSIENT)
+            if let arg {
+                sqlite3_bind_text(stmt, Int32(index + 1), arg, -1, SQLITE_TRANSIENT)
+            } else {
+                sqlite3_bind_null(stmt, Int32(index + 1))
+            }
         }
         _ = sqlite3_step(stmt)
     }

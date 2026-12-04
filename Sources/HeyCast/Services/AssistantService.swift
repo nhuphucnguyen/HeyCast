@@ -86,29 +86,24 @@ final class AssistantService {
                 NotificationService.shared.post(title: "\(agent.name) responded",
                                                 body: String(response.prefix(120)), messageID: id)
             } catch {
-                // Modality rejection (text-only model, image attached): retry
-                // without the image and answer anyway, with a clear note.
-                if imageData != nil, Self.isModalityError(error.localizedDescription) {
+                // An image the model can't take comes back as HTTP 400 (in
+                // whatever language the provider writes): answer text-only
+                // with a clear note instead of failing.
+                if imageData != nil, (error as? ProviderHTTPError)?.status == 400 {
                     self.store.reset(id: id)
                     self.streamBuffers[id] = nil
                     do {
                         let response = try await Self.perform(agent: agent, history: history, question: text,
                                                               imageData: nil, onDelta: stream, sessionID: sessionID)
-                        let note = "Image not sent — \(agent.name) rejected it; answered text-only."
+                        let note = "Image not sent — \(agent.name) rejected the request with it; answered text-only."
                         self.store.updateResponse(id: id, response: response, note: note)
                         NotificationService.shared.post(title: "\(agent.name) responded (text only)",
                                                         body: String(response.prefix(120)), messageID: id)
                     } catch {
-                        self.store.updateError(id: id, error: error.localizedDescription)
-                        NotificationService.shared.post(title: "\(agent.name) failed",
-                                                        body: String(error.localizedDescription.prefix(120)),
-                                                        messageID: id)
+                        self.fail(id: id, agent: agent, error: error)
                     }
                 } else {
-                    self.store.updateError(id: id, error: error.localizedDescription)
-                    NotificationService.shared.post(title: "\(agent.name) failed",
-                                                    body: String(error.localizedDescription.prefix(120)),
-                                                    messageID: id)
+                    self.fail(id: id, agent: agent, error: error)
                 }
             }
             self.streamBuffers[id] = nil
@@ -119,14 +114,52 @@ final class AssistantService {
         }
     }
 
-    /// Providers word image-rejections differently; catch the common shapes.
-    static func isModalityError(_ message: String) -> Bool {
-        let m = message.lowercased()
-        guard m.contains("image") || m.contains("content.type") || m.contains("multimodal") else {
-            return false
+    private func fail(id: Int64, agent: AgentConfig, error: Error) {
+        let failure = Self.describe(error, agentName: agent.name)
+        store.updateError(id: id, error: failure.message, detail: failure.detail)
+        NotificationService.shared.post(title: "\(agent.name) failed",
+                                        body: String(failure.message.prefix(120)), messageID: id)
+    }
+
+    /// A short explanation for the inbox, plus the provider's raw text.
+    static func describe(_ error: Error, agentName: String) -> (message: String, detail: String?) {
+        if let http = error as? ProviderHTTPError {
+            let message: String
+            switch http.status {
+            case 400: message = "\(agentName) rejected the request."
+            case 401, 403: message = "\(agentName) rejected the API key. Check it in Settings → Assistant."
+            case 404: message = "\(agentName) couldn't find the endpoint or model. Check the base URL and model in Settings."
+            case 408, 504: message = "\(agentName) timed out."
+            case 413: message = "The request was too large for \(agentName)."
+            case 429: message = "\(agentName) is rate limiting requests or the quota is used up. Try again later."
+            case 500...599: message = "\(agentName) had a server error. Try again later."
+            default: message = "\(agentName) returned an error."
+            }
+            return (message, "HTTP \(http.status)\n\(http.providerMessage)")
         }
-        return m.contains("invalid") || m.contains("not support") || m.contains("unsupported")
-            || m.contains("reject") || (m.contains("only") && m.contains("text"))
+        if let urlError = error as? URLError {
+            let message: String
+            switch urlError.code {
+            case .timedOut: message = "\(agentName) didn't answer in time."
+            case .notConnectedToInternet, .networkConnectionLost: message = "You're offline."
+            case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed:
+                message = "Couldn't reach \(agentName). Check the base URL."
+            default: message = "Couldn't reach \(agentName)."
+            }
+            return (message, urlError.localizedDescription)
+        }
+        return ("\(agentName) returned an error.", error.localizedDescription)
+    }
+
+    /// Throws ProviderHTTPError for a non-2xx response, with its body.
+    private static func checkStatus(_ response: URLResponse, body: URLSession.AsyncBytes) async throws {
+        guard let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) else { return }
+        var data = Data()
+        for try await byte in body {
+            data.append(byte)
+            if data.count >= 64 * 1024 { break }
+        }
+        throw ProviderHTTPError(status: http.statusCode, body: data)
     }
 
     // MARK: - streaming
@@ -264,7 +297,8 @@ final class AssistantService {
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (bytes, _) = try await URLSession.shared.bytes(for: request)
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        try await checkStatus(response, body: bytes)
         var full = ""
         var sawStream = false
         var rawBody = ""
@@ -339,7 +373,8 @@ final class AssistantService {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (bytes, _) = try await URLSession.shared.bytes(for: request)
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        try await checkStatus(response, body: bytes)
         var full = ""
         var sawStream = false
         var rawBody = ""
@@ -409,6 +444,9 @@ final class AssistantService {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
             let (data, response) = try await URLSession.shared.data(for: request)
+            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                throw ProviderHTTPError(status: http.statusCode, body: data)
+            }
             if let sid = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Mcp-Session-Id") {
                 sessionID = sid
             }
@@ -496,4 +534,24 @@ final class AssistantService {
         throw NSError(domain: "assistant", code: 5,
                       userInfo: [NSLocalizedDescriptionKey: "No JSON-RPC reply from agent"])
     }
+}
+
+/// A provider answered with a non-2xx HTTP status.
+struct ProviderHTTPError: LocalizedError {
+    let status: Int
+    let body: Data
+
+    /// The provider's own error text: `error.message`, `error` or `message`
+    /// from a JSON body, else the body as text.
+    var providerMessage: String {
+        if let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
+            if let error = json["error"] as? [String: Any], let message = error["message"] as? String { return message }
+            if let error = json["error"] as? String { return error }
+            if let message = json["message"] as? String { return message }
+        }
+        let text = String(decoding: body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? HTTPURLResponse.localizedString(forStatusCode: status) : text
+    }
+
+    var errorDescription: String? { "HTTP \(status): \(providerMessage)" }
 }
