@@ -10,27 +10,30 @@ final class AssistantService {
 
     /// Called whenever a message row changed (response landed, failed, sent).
     var onUpdated: (() -> Void)?
+    /// Streamed text so far for a pending message (in-memory only).
+    var onPartial: ((Int64, String) -> Void)?
 
     private var inFlight: Set<Int64> = []
 
-    @discardableResult
-    /// `imageData` is the explicit attachment (⌘V paste,
-    /// decided by the caller).
-    func send(agent: AgentConfig, text: String, imageData: Data?) -> Int64? {
+    /// `imageData` is the explicit attachment (⌘V paste, decided by the
+    /// caller). `completion` gets the new row id once it is stored.
+    func send(agent: AgentConfig, text: String, imageData: Data?, completion: ((Int64) -> Void)? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        guard let id = store.insert(agent: agent.name, request: trimmed, imageData: imageData) else { return nil }
-        dispatch(agent: agent, id: id, text: trimmed, imageData: imageData)
-        onUpdated?()
-        return id
+        guard !trimmed.isEmpty else { return }
+        store.insert(agent: agent.name, request: trimmed, imageData: imageData) { [weak self] id in
+            guard let self, let id else { return }
+            self.dispatch(agent: agent, id: id, text: trimmed, imageData: imageData)
+            self.onUpdated?()
+            completion?(id)
+        }
     }
 
     func retry(message: AssistantMessage, agent: AgentConfig?) {
         // Prefer the current config for the alias, so a fixed URL/key applies.
         let resolved = agent ?? AgentConfig(name: message.agent, alias: "", type: "openai", baseURL: "")
         store.reset(id: message.id)
-        dispatch(agent: resolved, id: message.id, text: message.request, imageData: message.imageData,
-                 history: message.history)
+        dispatch(agent: resolved, id: message.id, text: message.request, imageData: nil,
+                 loadStoredImage: message.hasImage, history: message.history)
         onUpdated?()
     }
 
@@ -52,19 +55,27 @@ final class AssistantService {
         }
         let resolved = agent ?? AgentConfig(name: message.agent, alias: "", type: "openai", baseURL: "")
         store.appendTurn(id: message.id, history: history, request: trimmed)
-        dispatch(agent: resolved, id: message.id, text: trimmed, imageData: message.imageData, history: history)
+        dispatch(agent: resolved, id: message.id, text: trimmed, imageData: nil,
+                 loadStoredImage: message.hasImage, history: history)
         onUpdated?()
         return true
     }
 
-    private func dispatch(agent: AgentConfig, id: Int64, text: String, imageData: Data?,
-                          history: [AssistantTurn] = []) {
+    /// Text streamed so far for a message whose answer is still arriving.
+    func liveResponse(for id: Int64) -> String? {
+        streamBuffers[id]
+    }
+
+    private func dispatch(agent: AgentConfig, id: Int64, text: String, imageData providedImage: Data?,
+                          loadStoredImage: Bool = false, history: [AssistantTurn] = []) {
         inFlight.insert(id)
+        streamBuffers[id] = nil
         let stream: (String) -> Void = { [weak self] delta in
             self?.streamDelta(id: id, delta: delta)
         }
         Task { [weak self] in
             guard let self else { return }
+            let imageData = loadStoredImage ? await self.store.imageData(id: id) : providedImage
             // One inbox row = one conversation for session-aware providers;
             // the row id keeps retries and follow-ups in the same session.
             let sessionID = "heycast-\(id)"
@@ -72,7 +83,6 @@ final class AssistantService {
                 let response = try await Self.perform(agent: agent, history: history, question: text,
                                                       imageData: imageData, onDelta: stream, sessionID: sessionID)
                 self.store.updateResponse(id: id, response: response)
-                self.streamBuffers[id] = nil
                 NotificationService.shared.post(title: "\(agent.name) responded",
                                                 body: String(response.prefix(120)), messageID: id)
             } catch {
@@ -80,29 +90,30 @@ final class AssistantService {
                 // without the image and answer anyway, with a clear note.
                 if imageData != nil, Self.isModalityError(error.localizedDescription) {
                     self.store.reset(id: id)
+                    self.streamBuffers[id] = nil
                     do {
                         let response = try await Self.perform(agent: agent, history: history, question: text,
                                                               imageData: nil, onDelta: stream, sessionID: sessionID)
                         let note = "Image not sent — \(agent.name) rejected it; answered text-only."
                         self.store.updateResponse(id: id, response: response, note: note)
-                        self.streamBuffers[id] = nil
                         NotificationService.shared.post(title: "\(agent.name) responded (text only)",
                                                         body: String(response.prefix(120)), messageID: id)
                     } catch {
                         self.store.updateError(id: id, error: error.localizedDescription)
-                        self.streamBuffers[id] = nil
                         NotificationService.shared.post(title: "\(agent.name) failed",
                                                         body: String(error.localizedDescription.prefix(120)),
                                                         messageID: id)
                     }
                 } else {
                     self.store.updateError(id: id, error: error.localizedDescription)
-                    self.streamBuffers[id] = nil
                     NotificationService.shared.post(title: "\(agent.name) failed",
                                                     body: String(error.localizedDescription.prefix(120)),
                                                     messageID: id)
                 }
             }
+            self.streamBuffers[id] = nil
+            self.lastStreamRender[id] = nil
+            self.lastStreamPersist[id] = nil
             self.inFlight.remove(id)
             self.onUpdated?()
         }
@@ -121,17 +132,24 @@ final class AssistantService {
     // MARK: - streaming
 
     private var streamBuffers: [Int64: String] = [:]
-    private var lastStreamFlush: [Int64: Date] = [:]
+    private var lastStreamRender: [Int64: Date] = [:]
+    private var lastStreamPersist: [Int64: Date] = [:]
 
-    /// Called for every streamed chunk. UI/store writes are throttled —
-    /// providers emit far faster than anyone needs to re-render.
+    /// Called for every streamed chunk. Only the in-memory message is
+    /// updated (throttled for rendering); the partial text is persisted about
+    /// once a second so a crash mid-answer keeps most of it, and the final
+    /// text is written when the answer completes.
     private func streamDelta(id: Int64, delta: String) {
         let now = Date()
         streamBuffers[id, default: ""] += delta
-        if let last = lastStreamFlush[id], now.timeIntervalSince(last) < 0.12 { return }
-        lastStreamFlush[id] = now
-        store.updatePartial(id: id, response: streamBuffers[id] ?? "")
-        onUpdated?()
+        let text = streamBuffers[id] ?? ""
+        if lastStreamPersist[id].map({ now.timeIntervalSince($0) >= 1 }) ?? true {
+            lastStreamPersist[id] = now
+            store.updatePartial(id: id, response: text)
+        }
+        if let last = lastStreamRender[id], now.timeIntervalSince(last) < 0.12 { return }
+        lastStreamRender[id] = now
+        onPartial?(id, text)
     }
 
     // MARK: - agents

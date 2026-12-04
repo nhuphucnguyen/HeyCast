@@ -58,6 +58,6 @@ final class CalendarService {
     }
 
     static func openInCalendar() {
-        NSWorkspace.shared.open(URL(string: "ical://") ?? URL(fileURLWithPath: "/System/Applications/Calendar.app"))
+        LauncherModel.launchApp(at: URL(string: "ical://") ?? URL(fileURLWithPath: "/System/Applications/Calendar.app"))
     }
 }

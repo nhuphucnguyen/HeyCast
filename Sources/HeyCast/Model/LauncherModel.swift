@@ -18,6 +18,8 @@ final class LauncherModel: ObservableObject {
     @Published private(set) var clipboardItems: [ClipboardEntry] = []
     @Published private(set) var assistantMessages: [AssistantMessage] = []
     @Published private(set) var assistantUnread = 0
+    @Published private var assistantImages: [Int64: NSImage] = [:]
+    private var assistantImageLoads: Set<Int64> = []
     @Published var selectedAssistantID: Int64? = nil
     /// Draft follow-up typed in the Assistant page's reply box.
     @Published var assistantReply = ""
@@ -101,10 +103,12 @@ final class LauncherModel: ObservableObject {
 
         observeSystemAppearance()
 
-        clipboardItems = clipboardStore.load(limit: config.clipboardHistorySize)
-        assistantMessages = assistantService.store.load()
-        assistantUnread = assistantService.store.unreadCount()
+        clipboardStore.load(limit: config.clipboardHistorySize) { [weak self] entries in
+            self?.clipboardItems = entries
+        }
         assistantService.onUpdated = { [weak self] in self?.assistantUpdated() }
+        assistantService.onPartial = { [weak self] id, text in self?.applyAssistantPartial(id: id, text: text) }
+        assistantUpdated()
 
         appIndex.load(blacklist: config.blacklist) { [weak self] in
             guard let self, self.page == .main else { return }
@@ -764,12 +768,14 @@ final class LauncherModel: ObservableObject {
         // re-captures its own copies with a fresh timestamp; ours updates
         // the row directly (the org.heycast.self marker keeps the capture
         // poller from promoting it a second time).
-        if config.clipboardHistoryEnabled,
-           let updated = clipboardStore.touchExisting(kind: entry.kind, text: entry.text,
-                                                      imageData: entry.imageData) {
-            clipboardItems.removeAll { $0.id == updated.id }
-            clipboardItems.append(updated)
-            resortClipboardItems()
+        if config.clipboardHistoryEnabled {
+            clipboardStore.touchExisting(kind: entry.kind, text: entry.text,
+                                         imageData: entry.imageData) { [weak self] updated in
+                guard let self, let updated else { return }
+                self.clipboardItems.removeAll { $0.id == updated.id }
+                self.clipboardItems.append(updated)
+                self.resortClipboardItems()
+            }
         }
         if config.clipboardPasteOnSelect, let pid = frontmostApp?.processIdentifier {
             hide()
@@ -982,31 +988,28 @@ final class LauncherModel: ObservableObject {
         }
         // Maccy-style dedup: a repeat copy promotes the existing entry
         // (refreshing its timestamp + copy count) instead of adding a row.
-        if let existing = clipboardStore.touchExisting(kind: content.kind, text: content.text,
-                                                       imageData: content.imageData) {
-            clipboardItems.removeAll { $0.id == existing.id }
-            clipboardItems.append(existing)
-            resortClipboardItems()
-            return
-        }
-        // Entries need a unique, stable ID for SwiftUI identity: use the
-        // SQLite row id, falling back to a negative counter if the write failed.
         let source = capture.source
-        let id = clipboardStore.insert(kind: content.kind, text: content.text, imageData: content.imageData,
-                                       sourceBundleID: source?.bundleID, sourceName: source?.name)
-            ?? nextFallbackClipboardID()
-        let entry = ClipboardEntry(id: id, kind: content.kind, text: content.text,
-                                   imageData: content.imageData, createdAt: Date(),
-                                   sourceBundleID: source?.bundleID, sourceName: source?.name)
-        clipboardItems.append(entry)
-        resortClipboardItems()
-        if clipboardItems.count > config.clipboardHistorySize {
-            clipboardItems.removeLast(clipboardItems.count - config.clipboardHistorySize)
+        let keep = config.clipboardHistorySize
+        clipboardStore.record(kind: content.kind, text: content.text, imageData: content.imageData,
+                              sourceBundleID: source?.bundleID, sourceName: source?.name,
+                              keep: keep) { [weak self] stored in
+            guard let self else { return }
+            // Entries need a unique, stable ID for SwiftUI identity: use the
+            // SQLite row id, falling back to a negative counter if the write failed.
+            let entry = stored ?? ClipboardEntry(id: self.nextFallbackClipboardID(), kind: content.kind,
+                                                 text: content.text, imageData: content.imageData,
+                                                 createdAt: Date(), sourceBundleID: source?.bundleID,
+                                                 sourceName: source?.name)
+            self.clipboardItems.removeAll { $0.id == entry.id }
+            self.clipboardItems.append(entry)
+            self.resortClipboardItems()
+            if self.clipboardItems.count > keep {
+                self.clipboardItems.removeLast(self.clipboardItems.count - keep)
+            }
+            // A capture re-sorts the list under the selection, so the selected
+            // entry may no longer be an image — the slideout must follow.
+            self.updateClipboardPopOut()
         }
-        clipboardStore.prune(keep: config.clipboardHistorySize)
-        // A capture re-sorts the list under the selection, so the selected
-        // entry may no longer be an image — the slideout must follow.
-        updateClipboardPopOut()
     }
 
     /// Canonical clipboard order: pinned entries first (Maccy), then by copy
@@ -1037,10 +1040,43 @@ final class LauncherModel: ObservableObject {
 
     // MARK: - assistant (fire-and-forget agents)
 
+    /// Re-reads the inbox off the main thread. Answers still streaming keep
+    /// their in-memory text, which is ahead of what has been persisted.
     private func assistantUpdated() {
-        assistantMessages = assistantService.store.load()
-        assistantUnread = assistantService.store.unreadCount()
-        onAssistantUnread?(assistantUnread)
+        assistantService.store.load { [weak self] messages, unread in
+            guard let self else { return }
+            self.assistantMessages = messages.map { message in
+                guard message.status == .pending,
+                      let live = self.assistantService.liveResponse(for: message.id) else { return message }
+                var patched = message
+                patched.response = live
+                return patched
+            }
+            self.assistantUnread = unread
+            self.onAssistantUnread?(unread)
+        }
+    }
+
+    private func applyAssistantPartial(id: Int64, text: String) {
+        guard let index = assistantMessages.firstIndex(where: { $0.id == id }),
+              assistantMessages[index].status == .pending else { return }
+        assistantMessages[index].response = text
+    }
+
+    /// Screenshot attached to a conversation, loaded on first display.
+    func assistantImage(for message: AssistantMessage) -> NSImage? {
+        guard message.hasImage else { return nil }
+        if let image = assistantImages[message.id] { return image }
+        if !assistantImageLoads.contains(message.id) {
+            assistantImageLoads.insert(message.id)
+            Task { [weak self] in
+                guard let self,
+                      let data = await self.assistantService.store.imageData(id: message.id),
+                      let image = NSImage(data: data) else { return }
+                self.assistantImages[message.id] = image
+            }
+        }
+        return nil
     }
 
     private func agent(forAlias alias: String) -> AgentConfig? {
@@ -1087,9 +1123,9 @@ final class LauncherModel: ObservableObject {
     @discardableResult
     func sendToAgent(alias: String, text: String, showLoading: Bool = true) -> Bool {
         guard let agent = agent(forAlias: alias) else { return false }
-        let id = assistantService.send(agent: agent, text: text, imageData: nextAgentImage())
-        assistantUpdated()
-        if showLoading { presentPendingAssistant(id) }
+        assistantService.send(agent: agent, text: text, imageData: nextAgentImage()) { [weak self] id in
+            if showLoading { self?.presentPendingAssistant(id) }
+        }
         return true
     }
 
@@ -1101,18 +1137,18 @@ final class LauncherModel: ObservableObject {
         guard !trimmed.isEmpty else { return }
         let agent = config.agents.first { $0.alias == config.defaultAgent } ?? config.agents.first
         guard let agent else { return }
-        let id = assistantService.send(agent: agent, text: trimmed, imageData: nextAgentImage())
-        assistantUpdated()
+        assistantService.send(agent: agent, text: trimmed, imageData: nextAgentImage()) { [weak self] id in
+            if showLoading { self?.presentPendingAssistant(id) }
+        }
         query = ""
-        if showLoading { presentPendingAssistant(id) }
     }
 
     /// The "loading screen": the Assistant inbox with the new pending
     /// request selected (spinner in the detail pane). The response replaces
     /// the spinner when it lands — even if the panel was dismissed meanwhile.
-    private func presentPendingAssistant(_ id: Int64?) {
+    private func presentPendingAssistant(_ id: Int64) {
         show(to: .assistant)
-        if let id { selectedAssistantID = id }
+        selectedAssistantID = id
     }
 
     /// Main-bar entry point: an "@alias question" sends immediately (the
@@ -1130,6 +1166,10 @@ final class LauncherModel: ObservableObject {
     func openAssistantMessage(_ message: AssistantMessage) {
         assistantService.store.markViewed(id: message.id)
         selectedAssistantID = message.id
+        if let index = assistantMessages.firstIndex(where: { $0.id == message.id }),
+           assistantMessages[index].viewedAt == nil {
+            assistantMessages[index].viewedAt = Date()
+        }
         assistantUpdated()
     }
 
@@ -1171,6 +1211,8 @@ final class LauncherModel: ObservableObject {
             ? assistantMessages[selectedIndex].id : nil
         assistantService.store.delete(id: message.id)
         if selectedAssistantID == message.id { selectedAssistantID = nil }
+        assistantMessages.removeAll { $0.id == message.id }
+        assistantImages[message.id] = nil
         assistantUpdated()
         if let kept, let index = assistantMessages.firstIndex(where: { $0.id == kept }) {
             selectedIndex = index

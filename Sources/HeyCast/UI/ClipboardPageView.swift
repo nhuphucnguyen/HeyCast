@@ -103,7 +103,7 @@ struct ClipboardPageView: View {
                 HStack {
                     if selected.kind == .url, let text = selected.text, let url = URL(string: text) {
                         Button {
-                            NSWorkspace.shared.open(url)
+                            LauncherModel.launchApp(at: url)
                         } label: {
                             Image(systemName: "safari")
                         }

@@ -22,7 +22,7 @@ struct HTMLPreview: NSViewRepresentable {
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             if navigationAction.navigationType == .linkActivated,
                let url = navigationAction.request.url {
-                NSWorkspace.shared.open(url)
+                LauncherModel.launchApp(at: url)
                 decisionHandler(.cancel)
                 return
             }
@@ -33,7 +33,7 @@ struct HTMLPreview: NSViewRepresentable {
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                      for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
             if let url = navigationAction.request.url {
-                NSWorkspace.shared.open(url)
+                LauncherModel.launchApp(at: url)
             }
             return nil
         }

@@ -109,7 +109,7 @@ struct ThanhCongReaderView: View {
                 // Reading happens here; the browser is an explicit click.
                 Button {
                     if let url = URL(string: post.url) {
-                        NSWorkspace.shared.open(url)
+                        LauncherModel.launchApp(at: url)
                     }
                 } label: {
                     HStack(spacing: 4) {

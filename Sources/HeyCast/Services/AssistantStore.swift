@@ -16,7 +16,9 @@ struct AssistantMessage: Identifiable, Equatable {
     let createdAt: Date
     var doneAt: Date?
     var viewedAt: Date?
-    var imageData: Data?   // screenshot attached to the conversation's first question
+    /// A screenshot is attached to the conversation's first question; its
+    /// bytes load on demand (AssistantStore.imageData(id:)).
+    var hasImage: Bool
     /// Earlier finished turns of this conversation, oldest first. The row's
     /// own request/response is always the latest turn.
     var history: [AssistantTurn] = []
@@ -33,8 +35,10 @@ struct AssistantTurn: Codable, Equatable {
 }
 
 /// SQLite persistence for the assistant inbox (same system-libsqlite3
-/// pattern as ClipboardStore).
-final class AssistantStore {
+/// pattern as ClipboardStore). Everything runs on a private serial queue:
+/// writes are fire-and-forget, reads complete on the main queue, so a read
+/// always sees the writes issued before it.
+final class AssistantStore: @unchecked Sendable {
     private var db: OpaquePointer?
     private let queue = DispatchQueue(label: "com.heycast.assistant-db")
 
@@ -74,9 +78,10 @@ final class AssistantStore {
         return sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK
     }
 
-    func insert(agent: String, request: String, imageData: Data?) -> Int64? {
-        var rowID: Int64?
-        queue.sync { [weak self] in
+    func insert(agent: String, request: String, imageData: Data?, completion: @escaping (Int64?) -> Void) {
+        queue.async { [weak self] in
+            var rowID: Int64?
+            defer { DispatchQueue.main.async { completion(rowID) } }
             guard let self, let db = self.db else { return }
             var stmt: OpaquePointer?
             let sql = """
@@ -99,13 +104,12 @@ final class AssistantStore {
                 rowID = sqlite3_last_insert_rowid(db)
             }
         }
-        return rowID
     }
 
     /// `note` carries a non-fatal warning (e.g. "image not sent") shown with
     /// the finished response.
     func updateResponse(id: Int64, response: String, note: String? = nil) {
-        queue.sync { [weak self] in
+        queue.async { [weak self] in
             guard let self else { return }
             if let note {
                 exec("UPDATE assistant_messages SET response = ?, error = ?, status = 'done', done_at = ? WHERE id = ?",
@@ -120,7 +124,7 @@ final class AssistantStore {
     /// Stores the in-progress streamed text; the row stays "pending" until
     /// updateResponse/updateError finalize it.
     func updatePartial(id: Int64, response: String) {
-        queue.sync { [weak self] in
+        queue.async { [weak self] in
             guard let self else { return }
             exec("UPDATE assistant_messages SET response = ? WHERE id = ? AND status = 'pending'",
                  [response, String(id)])
@@ -128,7 +132,7 @@ final class AssistantStore {
     }
 
     func updateError(id: Int64, error: String) {
-        queue.sync { [weak self] in
+        queue.async { [weak self] in
             guard let self else { return }
             exec("UPDATE assistant_messages SET error = ?, status = 'failed', done_at = ? WHERE id = ?",
                  [String(error.prefix(500)), String(Int64(Date().timeIntervalSince1970 * 1000)), String(id)])
@@ -140,7 +144,7 @@ final class AssistantStore {
     func appendTurn(id: Int64, history: [AssistantTurn], request: String) {
         guard let json = try? JSONEncoder().encode(history),
               let historyText = String(data: json, encoding: .utf8) else { return }
-        queue.sync { [weak self] in
+        queue.async { [weak self] in
             guard let self else { return }
             exec("""
             UPDATE assistant_messages SET history = ?, request = ?, response = NULL, error = NULL,
@@ -151,7 +155,7 @@ final class AssistantStore {
 
     /// Puts a row back into the send queue (Retry).
     func reset(id: Int64) {
-        queue.sync { [weak self] in
+        queue.async { [weak self] in
             guard let self else { return }
             exec("UPDATE assistant_messages SET response = NULL, error = NULL, status = 'pending', done_at = NULL WHERE id = ?",
                  [String(id)])
@@ -159,7 +163,7 @@ final class AssistantStore {
     }
 
     func markViewed(id: Int64) {
-        queue.sync { [weak self] in
+        queue.async { [weak self] in
             guard let self else { return }
             exec("UPDATE assistant_messages SET viewed_at = ? WHERE id = ? AND viewed_at IS NULL",
                  [String(Int64(Date().timeIntervalSince1970 * 1000)), String(id)])
@@ -167,65 +171,86 @@ final class AssistantStore {
     }
 
     func delete(id: Int64) {
-        queue.sync { [weak self] in
+        queue.async { [weak self] in
             guard let self else { return }
             exec("DELETE FROM assistant_messages WHERE id = ?", [String(id)])
         }
     }
 
-    func load(limit: Int = 100) -> [AssistantMessage] {
-        queue.sync { [weak self] in
-            guard let self, let db = self.db else { return [] }
-            var stmt: OpaquePointer?
-            let sql = """
-            SELECT id, agent, request, response, error, status, created_at, done_at, viewed_at, image_data, history
-            FROM assistant_messages ORDER BY created_at DESC LIMIT ?
-            """
-            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
-            defer { sqlite3_finalize(stmt) }
-            sqlite3_bind_int64(stmt, 1, Int64(limit))
-
-            var messages: [AssistantMessage] = []
-            while sqlite3_step(stmt) == SQLITE_ROW {
-                let id = sqlite3_column_int64(stmt, 0)
-                let agent = String(cString: sqlite3_column_text(stmt, 1))
-                let request = String(cString: sqlite3_column_text(stmt, 2))
-                let response = sqlite3_column_text(stmt, 3).map { String(cString: $0) }
-                let error = sqlite3_column_text(stmt, 4).map { String(cString: $0) }
-                let status = AssistantMessage.Status(rawValue: String(cString: sqlite3_column_text(stmt, 5))) ?? .failed
-                let created = Date(timeIntervalSince1970: Double(sqlite3_column_int64(stmt, 6)) / 1000)
-                let doneAt = sqlite3_column_type(stmt, 7) == SQLITE_NULL
-                    ? nil : Date(timeIntervalSince1970: Double(sqlite3_column_int64(stmt, 7)) / 1000)
-                let viewedAt = sqlite3_column_type(stmt, 8) == SQLITE_NULL
-                    ? nil : Date(timeIntervalSince1970: Double(sqlite3_column_int64(stmt, 8)) / 1000)
-                var imageData: Data? = nil
-                if let blob = sqlite3_column_blob(stmt, 9) {
-                    imageData = Data(bytes: blob, count: Int(sqlite3_column_bytes(stmt, 9)))
-                }
-                var history: [AssistantTurn] = []
-                if let text = sqlite3_column_text(stmt, 10),
-                   let decoded = try? JSONDecoder().decode([AssistantTurn].self, from: Data(String(cString: text).utf8)) {
-                    history = decoded
-                }
-                messages.append(AssistantMessage(id: id, agent: agent, request: request, response: response,
-                                                 error: error, status: status, createdAt: created,
-                                                 doneAt: doneAt, viewedAt: viewedAt, imageData: imageData,
-                                                 history: history))
-            }
-            return messages
+    /// The newest conversations (without image bytes) and the unread count.
+    func load(limit: Int = 100, completion: @escaping ([AssistantMessage], Int) -> Void) {
+        queue.async { [weak self] in
+            let messages = self?.fetchMessages(limit: limit) ?? []
+            let unread = self?.fetchUnreadCount() ?? 0
+            DispatchQueue.main.async { completion(messages, unread) }
         }
     }
 
-    func unreadCount() -> Int {
-        queue.sync { [weak self] in
-            guard let self, let db = self.db else { return 0 }
-            var stmt: OpaquePointer?
-            guard sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM assistant_messages WHERE status != 'pending' AND viewed_at IS NULL",
-                                     -1, &stmt, nil) == SQLITE_OK else { return 0 }
-            defer { sqlite3_finalize(stmt) }
-            guard sqlite3_step(stmt) == SQLITE_ROW else { return 0 }
-            return Int(sqlite3_column_int64(stmt, 0))
+    func imageData(id: Int64) async -> Data? {
+        await withCheckedContinuation { continuation in
+            queue.async { [weak self] in
+                var data: Data?
+                defer { continuation.resume(returning: data) }
+                guard let self, let db = self.db else { return }
+                var stmt: OpaquePointer?
+                guard sqlite3_prepare_v2(db, "SELECT image_data FROM assistant_messages WHERE id = ?",
+                                         -1, &stmt, nil) == SQLITE_OK else { return }
+                defer { sqlite3_finalize(stmt) }
+                sqlite3_bind_int64(stmt, 1, id)
+                if sqlite3_step(stmt) == SQLITE_ROW, let blob = sqlite3_column_blob(stmt, 0) {
+                    data = Data(bytes: blob, count: Int(sqlite3_column_bytes(stmt, 0)))
+                }
+            }
         }
+    }
+
+    private func fetchMessages(limit: Int) -> [AssistantMessage] {
+        guard let db else { return [] }
+        var stmt: OpaquePointer?
+        let sql = """
+        SELECT id, agent, request, response, error, status, created_at, done_at, viewed_at,
+               image_data IS NOT NULL, history
+        FROM assistant_messages ORDER BY created_at DESC LIMIT ?
+        """
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int64(stmt, 1, Int64(limit))
+
+        var messages: [AssistantMessage] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let id = sqlite3_column_int64(stmt, 0)
+            let agent = String(cString: sqlite3_column_text(stmt, 1))
+            let request = String(cString: sqlite3_column_text(stmt, 2))
+            let response = sqlite3_column_text(stmt, 3).map { String(cString: $0) }
+            let error = sqlite3_column_text(stmt, 4).map { String(cString: $0) }
+            let status = AssistantMessage.Status(rawValue: String(cString: sqlite3_column_text(stmt, 5))) ?? .failed
+            let created = Date(timeIntervalSince1970: Double(sqlite3_column_int64(stmt, 6)) / 1000)
+            let doneAt = sqlite3_column_type(stmt, 7) == SQLITE_NULL
+                ? nil : Date(timeIntervalSince1970: Double(sqlite3_column_int64(stmt, 7)) / 1000)
+            let viewedAt = sqlite3_column_type(stmt, 8) == SQLITE_NULL
+                ? nil : Date(timeIntervalSince1970: Double(sqlite3_column_int64(stmt, 8)) / 1000)
+            let hasImage = sqlite3_column_int(stmt, 9) != 0
+            var history: [AssistantTurn] = []
+            if let text = sqlite3_column_text(stmt, 10),
+               let decoded = try? JSONDecoder().decode([AssistantTurn].self, from: Data(String(cString: text).utf8)) {
+                history = decoded
+            }
+            messages.append(AssistantMessage(id: id, agent: agent, request: request, response: response,
+                                             error: error, status: status, createdAt: created,
+                                             doneAt: doneAt, viewedAt: viewedAt, hasImage: hasImage,
+                                             history: history))
+        }
+        return messages
+    }
+
+    private func fetchUnreadCount() -> Int {
+        guard let db else { return 0 }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM assistant_messages WHERE status != 'pending' AND viewed_at IS NULL",
+                                 -1, &stmt, nil) == SQLITE_OK else { return 0 }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return 0 }
+        return Int(sqlite3_column_int64(stmt, 0))
     }
 
     private func exec(_ sql: String, _ args: [String]) {

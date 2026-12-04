@@ -23,7 +23,7 @@ extension LauncherModel {
             afterOpen(searchName: nil, hideWindow: true)
 
         case .openURL(let url):
-            NSWorkspace.shared.open(url)
+            LauncherModel.launchApp(at: url)
             afterOpen(searchName: item.searchName, hideWindow: true)
 
         case .runShell(let command):
@@ -188,16 +188,16 @@ extension LauncherModel {
 extension LauncherModel {
     /// Fire-and-forget launch of an .app bundle (or any URL) that returns
     /// immediately instead of blocking until the target finishes opening.
-    static func launchApp(at url: URL) {
+    nonisolated static func launchApp(at url: URL) {
         if url.pathExtension == "app" {
             let config = NSWorkspace.OpenConfiguration()
             config.activates = true
             NSWorkspace.shared.openApplication(at: url, configuration: config) { _, error in
-                if let error { NSLog("HeyCast: failed to open \(url.path): \(error)") }
+                if let error { NSLog("HeyCast: failed to open \(url.absoluteString): \(error)") }
             }
         } else {
             NSWorkspace.shared.open(url, configuration: NSWorkspace.OpenConfiguration()) { _, error in
-                if let error { NSLog("HeyCast: failed to open \(url.path): \(error)") }
+                if let error { NSLog("HeyCast: failed to open \(url.absoluteString): \(error)") }
             }
         }
     }
@@ -211,7 +211,7 @@ extension LauncherModel: ExtensionContext {
     }
 
     func open(_ url: URL) {
-        NSWorkspace.shared.open(url)
+        LauncherModel.launchApp(at: url)
     }
 
     func copy(_ text: String, keepOpen: Bool) {

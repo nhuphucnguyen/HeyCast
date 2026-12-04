@@ -191,7 +191,7 @@ struct AssistantPageView: View {
             Spacer(minLength: 64)
             VStack(alignment: .trailing, spacing: 6) {
                 // The screenshot goes with the conversation's first question.
-                if showImage, let imageData = message.imageData, let image = NSImage(data: imageData) {
+                if showImage, let image = model.assistantImage(for: message) {
                     Image(nsImage: image)
                         .resizable()
                         .scaledToFit()

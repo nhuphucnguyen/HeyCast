@@ -116,7 +116,7 @@ final class StatusItemController {
         ])
     }
     @objc private func openGitHub() {
-        NSWorkspace.shared.open(URL(string: "https://github.com/nhuphucnguyen/HeyCast")!)
+        LauncherModel.launchApp(at: URL(string: "https://github.com/nhuphucnguyen/HeyCast")!)
     }
     @objc private func quit() {
         model?.saveRankingNow()
