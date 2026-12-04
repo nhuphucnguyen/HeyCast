@@ -65,7 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model?.saveRankingNow()
     }
 
-    // MARK: URL scheme (heycast://show | toggle | quit | open?target=NAME)
+    // MARK: URL scheme
 
     func application(_ application: NSApplication, open urls: [URL]) {
         NSLog("%@", "HeyCast: open URLs called: \(urls)")
@@ -78,98 +78,92 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Any local app or web page can open heycast:// URLs, so release builds
+    /// only show things: commands that would act (ask an agent, launch an
+    /// app) prefill the panel and wait for the user to press Enter.
     private func handleURLScheme(_ url: URL) {
         let host = url.host?.lowercased() ?? url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        func param(_ name: String) -> String? {
+            params.first(where: { $0.name == name })?.value?.removingPercentEncoding
+        }
         NSLog("%@", "HeyCast: URL scheme action '\(host)'")
         switch host {
         case "show":
             if !model.panelIsVisible { model.show() }
         case "toggle":
             model.toggle()
-        case "screenshot":
-            // Debug aid: capture the launcher panel to /tmp/heycast_panel.png
-            panelController.capturePanel(to: URL(fileURLWithPath: "/tmp/heycast_panel.png"))
-        case "capture":
-            panelController.captureAllWindows()
-        case "query":
-            let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-            if let text = params.first(where: { $0.name == "text" })?.value {
-                if !model.panelIsVisible { model.show() }
-                model.query = text.removingPercentEncoding ?? text
+        case "page":
+            if let name = param("name") {
+                model.show(to: Page(name: name))
             }
+        case "settings":
+            let tab = SettingsTab(rawValue: param("tab")?.lowercased() ?? "") ?? .general
+            let add = param("add") == "1"
+            let editIndex = param("edit").flatMap(Int.init)
+            settingsController.show(model: model, tab: tab, addAgent: add, editAgentIndex: editIndex)
+        case "query":
+            if let text = param("text") { prefill(text) }
+        case "open":
+            if let target = param("target") { prefill(target) }
+        case "ask":
+            guard let text = param("text"), !text.isEmpty else { break }
+            let alias = param("agent") ?? model.config.defaultAgent ?? ""
+            let prefix = model.config.assistantPrefix
+            prefill(prefix.isEmpty || alias.isEmpty ? text : "\(prefix)\(alias) \(text)")
         case "uninstall":
-            // heycast://uninstall?path=/Applications/Foo.app — opens the
-            // uninstall page (same as right-click → Uninstall…). Nothing is
-            // trashed until the user confirms.
-            let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-            if let path = params.first(where: { $0.name == "path" })?.value {
+            // Opens the uninstall page; nothing is trashed until the user confirms.
+            if let path = param("path") {
                 if !model.panelIsVisible { model.show() }
                 model.beginUninstall(appPath: path)
             }
+        default:
+            #if DEBUG
+            handleDebugURL(host)
+            #endif
+        }
+    }
+
+    private func prefill(_ text: String) {
+        if !model.panelIsVisible { model.show() }
+        model.query = text
+    }
+
+    #if DEBUG
+    /// UI automation for development builds only.
+    private func handleDebugURL(_ host: String) {
+        switch host {
+        case "screenshot":
+            panelController.capturePanel(to: PanelController.debugCaptureDirectory.appendingPathComponent("heycast_panel.png"))
+        case "capture":
+            panelController.captureAllWindows()
         case "down":
             model.moveSelection(1)
         case "up":
             model.moveSelection(-1)
         case "pin":
-            // Same toggle as ⌘P on the clipboard page; also handy for scripts.
             if model.page == .clipboard,
                model.filteredClipboardItems.indices.contains(model.selectedIndex) {
                 model.toggleClipboardPin(model.filteredClipboardItems[model.selectedIndex])
             }
         case "preview":
-            // Same as clicking the image preview / the magnifier button:
-            // toggles the full-size viewer for the selected clipboard entry.
             if model.page == .clipboard {
                 model.onShowImageViewer?()
             }
         case "enter":
-            // Same as pressing return on the highlighted row (routes
-            // "@alias question" on the main page too).
             model.handleMainSubmit()
         case "paste-image":
-            // Same as ⌘V with an image on the clipboard: attach it to the
-            // next agent question.
             model.pasteClipboardImage()
-        case "ask":
-            // Fire-and-forget: heycast://ask?text=...&agent=alias (silent —
-            // no panel pop-up; the answer lands in the inbox + notification)
-            let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-            let text = params.first(where: { $0.name == "text" })?.value?.removingPercentEncoding
-            let agentAlias = params.first(where: { $0.name == "agent" })?.value?.removingPercentEncoding
-            guard let text, !text.isEmpty else { break }
-            if let agentAlias {
-                model.sendToAgent(alias: agentAlias, text: text, showLoading: false)
-            } else {
-                model.sendToDefaultAgent(text, showLoading: false)
-            }
         case "esc":
             model.escPressed()
-        case "page":
-            let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-            if let name = params.first(where: { $0.name == "name" })?.value {
-                model.show(to: Page(name: name))
-            }
-        case "settings":
-            let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-            let tabName = params.first(where: { $0.name == "tab" })?.value?.lowercased()
-            let tab = SettingsTab(rawValue: tabName ?? "") ?? .general
-            let add = params.first(where: { $0.name == "add" })?.value == "1"
-            let editIndex = params.first(where: { $0.name == "edit" })?.value.flatMap(Int.init)
-            settingsController.show(model: model, tab: tab, addAgent: add, editAgentIndex: editIndex)
         case "quit":
             model.saveRankingNow()
             exit(0)
-        case "open":
-            let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-            if let target = params.first(where: { $0.name == "target" })?.value?.lowercased() {
-                if let entry = model.appIndex.entry(named: target) {
-                    LauncherModel.launchApp(at: URL(fileURLWithPath: entry.path))
-                }
-            }
         default:
             break
         }
     }
+    #endif
 
     // MARK: settings
 

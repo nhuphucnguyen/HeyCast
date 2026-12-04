@@ -459,21 +459,29 @@ final class PanelController: NSObject, NSWindowDelegate {
         applyThemeBackground()
     }
 
+    #if DEBUG
     /// Capture this window's rendered content (allowed for the owning process
     /// without Screen Recording permission).
     func capturePanel(to url: URL) {
         captureWindow(panel, to: url)
     }
 
-    /// Capture every app window (panel + settings) to /tmp for verification.
+    /// Per-user temporary directory (not world-readable /tmp).
+    static var debugCaptureDirectory: URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("HeyCast", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        return dir
+    }
+
+    /// Capture every app window (panel + settings) for verification.
     func captureAllWindows() {
         for (index, window) in NSApp.windows.enumerated() where window.isVisible && window.frame.width > 1 && window.windowNumber > 0 {
             let label = window == panel ? "panel" : "win\(index)"
-            captureWindow(window, to: URL(fileURLWithPath: "/tmp/heycast_\(label).png"))
+            captureWindow(window, to: Self.debugCaptureDirectory.appendingPathComponent("heycast_\(label).png"))
         }
         // Child windows (the image viewer) don't appear in NSApp.windows.
         for window in panel.childWindows ?? [] {
-            captureWindow(window, to: URL(fileURLWithPath: "/tmp/heycast_viewer.png"))
+            captureWindow(window, to: Self.debugCaptureDirectory.appendingPathComponent("heycast_viewer.png"))
         }
     }
 
@@ -485,11 +493,13 @@ final class PanelController: NSObject, NSWindowDelegate {
         if let cgImage = CGWindowListCreateImage(.infinite, .optionIncludingWindow, windowID, [.bestResolution]) {
             let rep = NSBitmapImageRep(cgImage: cgImage)
             if let png = rep.representation(using: .png, properties: [:]) {
-                try? png.write(to: url)
+                try? png.write(to: url, options: .atomic)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
                 NSLog("%@", "HeyCast: captured \(url.path)")
             }
         }
     }
+    #endif
 
     // MARK: NSWindowDelegate
 

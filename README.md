@@ -82,7 +82,8 @@ pure Apple frameworks so every feature leans on the platform directly.
   - each inbox entry is a conversation: the reply box under it sends a
     follow-up to the same agent with the earlier turns as context (Enter
     sends, ⌥↵ adds a line); the search bar still starts a new one
-  - `heycast://ask?text=…&agent=alias` does the same from scripts
+  - `heycast://ask?text=…&agent=alias` opens the panel with the question
+    prefilled; press Enter to send it
   - images: ⌘V pastes a screenshot from the clipboard (a chip under the
     search bar acknowledges it, ⌘V replaces, ✕ removes); only a pasted
     image is sent — one merely sitting on the clipboard is not. Requires a
@@ -210,11 +211,15 @@ feed also reads `tcCookiePath`, `tcAuthor`, `tcRootSpaceID`, `tcSpaces`
 
 ## URL scheme
 
-`heycast://show`, `heycast://toggle`, `heycast://quit`,
-`heycast://open?target=safari`, `heycast://page?name=emoji|clipboard|files|notes|tc`,
-`heycast://query?text=…` (so `heycast://query?text=%2Ftc` pops the feed open),
-`heycast://settings` plus debug helpers
-(`screenshot`, `capture` write window PNGs to `/tmp`).
+`heycast://show`, `heycast://toggle`, `heycast://page?name=emoji|clipboard|files|notes|tc`,
+`heycast://settings`, `heycast://query?text=…` (so `heycast://query?text=%2Ftc` pops the feed open).
+
+Any app or web page can open these URLs, so nothing acts without a keypress:
+`heycast://open?target=safari` and `heycast://ask?text=…&agent=alias` prefill
+the search bar and wait for Enter, and `heycast://uninstall?path=…` opens the
+confirmation page. Debug builds also accept UI automation commands (`enter`,
+`up`, `down`, `esc`, `pin`, `preview`, `paste-image`, `quit`, and `screenshot`/`capture`,
+which write window PNGs to the per-user temporary directory).
 
 ## Project layout
 
