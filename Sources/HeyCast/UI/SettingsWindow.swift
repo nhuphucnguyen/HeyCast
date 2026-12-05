@@ -37,6 +37,12 @@ final class SettingsWindowController {
 
     func show(model: LauncherModel, tab: SettingsTab = .general, addAgent: Bool = false, editAgentIndex: Int? = nil) {
         self.model = model
+        // A closed (ordered-out) window keeps the appearance it last
+        // resolved even after NSApp.appearance changes, so reopen fresh.
+        if let existing = window, !existing.isVisible {
+            existing.contentView = nil
+            window = nil
+        }
         if window == nil {
             NSLog("HeyCast: creating settings window")
             let window = NSWindow(
@@ -61,10 +67,12 @@ final class SettingsWindowController {
             window.level = .floating
             self.window = window
         }
-        window?.appearance = NSAppearance(named: model.theme.isDark ? .darkAqua : .aqua)
-        // Rebuild the view on every open so the draft reflects changes made
-        // elsewhere (tray menu, edited config.json + Refresh) while closed,
-        // and so the background material follows the current theme config.
+        // Same appearance as NSApp (nil = follow macOS live); LauncherModel
+        // updates it on theme changes. Rebuild the view on every open so the
+        // draft reflects changes made elsewhere (tray menu, edited
+        // config.json + Refresh) while closed, and so the background follows
+        // the Liquid Glass setting.
+        window?.appearance = model.config.theme.mode.appearance
         window?.contentView = Self.makeContentView(model: model, tab: tab, addAgent: addAgent, editAgentIndex: editAgentIndex)
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -86,7 +94,7 @@ final class SettingsWindowController {
             return glass
         }
         let vibrancy = NSVisualEffectView()
-        vibrancy.material = model.theme.isDark ? .hudWindow : .windowBackground
+        vibrancy.material = .windowBackground
         vibrancy.blendingMode = .behindWindow
         vibrancy.state = .active
         hosting.translatesAutoresizingMaskIntoConstraints = false
@@ -107,7 +115,9 @@ final class SettingsWindowController {
 
 struct SettingsView: View {
     @ObservedObject var model: LauncherModel
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var draft: Config
+    @State private var persistedDraft: Config
     @State private var tab: SettingsTab
     @State private var newShellCommand = ""
     @State private var newShellAlias = ""
@@ -140,6 +150,7 @@ struct SettingsView: View {
          initialEditIndex: Int? = nil) {
         self.model = model
         _draft = State(initialValue: model.config)
+        _persistedDraft = State(initialValue: model.config)
         _tab = State(initialValue: initialTab)
         _initialAddPending = State(initialValue: initialAdd)
         _initialEditIndex = State(initialValue: initialEditIndex)
@@ -155,6 +166,15 @@ struct SettingsView: View {
         // Fill the whole window (including the full-size-content titlebar
         // strip); the sidebar's top padding clears the traffic lights.
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            // Same scrim as the launcher: keeps the form legible over the
+            // glass whatever is behind it; opaque under Reduce Transparency.
+            if reduceTransparency {
+                Color(nsColor: .windowBackgroundColor)
+            } else {
+                Theme.scrim(glass: model.config.theme.liquidGlass && liquidGlassSupported)
+            }
+        }
         .onAppear {
             if initialAddPending {
                 initialAddPending = false
@@ -163,7 +183,16 @@ struct SettingsView: View {
                 agentSheet = AgentSheetContext(index: editIndex, agent: draft.agents[editIndex])
             }
         }
-        .onDisappear { persist() }
+        // Only flush edits not yet saved (e.g. a text field left without
+        // ↵). An unchanged draft must not be written back: it would revert
+        // changes made since this view opened — config.json edits, or the
+        // previous Settings view disappearing when the window is reopened.
+        .onDisappear { if draft != persistedDraft { persist() } }
+        // Theme edited elsewhere (config.json) while open: keep the picker true.
+        .onChange(of: model.config.theme) { theme in
+            draft.theme = theme
+            persistedDraft.theme = theme
+        }
     }
 
     /// System-Settings-style shell: an icon sidebar floating on the window's
@@ -228,6 +257,7 @@ struct SettingsView: View {
 
     private func persist() {
         model.updateConfig(draft)
+        persistedDraft = draft
     }
 
     /// Inline complaint for hand-typed config values the recorder wouldn't
