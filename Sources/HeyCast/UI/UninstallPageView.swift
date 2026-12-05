@@ -16,13 +16,13 @@ struct UninstallPageView: View {
                     ProgressView().scaleEffect(0.6)
                     Text("Looking for files…")
                         .font(model.theme.font(.callout))
-                        .foregroundStyle(model.theme.textColor.alpha(0.5))
+                        .foregroundStyle(model.theme.secondaryText)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.uninstallItems.isEmpty {
                 Text(model.uninstallMessage ?? "Nothing to uninstall")
                     .font(model.theme.font(.body))
-                    .foregroundStyle(model.theme.textColor.alpha(0.5))
+                    .foregroundStyle(model.theme.secondaryText)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 24)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -79,15 +79,16 @@ struct UninstallPageView: View {
                 ProgressView().scaleEffect(0.6)
                 Text("Moving to Trash…")
                     .font(model.theme.font(.callout))
-                    .foregroundStyle(model.theme.textColor.alpha(0.5))
+                    .foregroundStyle(model.theme.secondaryText)
                 Spacer()
             } else if model.uninstallConfirming {
                 HStack(alignment: .top, spacing: 4) {
-                    Image(systemName: "exclamationmark.triangle")
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Color(nsColor: .systemOrange))
                     Text(confirmText)
+                        .foregroundStyle(model.theme.textColor)
                 }
                 .font(model.theme.font(.subheadline))
-                .foregroundStyle(.orange.opacity(0.8))
                 .lineLimit(2)
                 Spacer(minLength: 8)
                 Button("Cancel") { model.cancelUninstallConfirm() }
@@ -105,7 +106,7 @@ struct UninstallPageView: View {
                 if let message = model.uninstallMessage {
                     Text(message)
                         .font(model.theme.font(.subheadline))
-                        .foregroundStyle(.red.opacity(0.8))
+                        .foregroundStyle(Color(nsColor: .systemRed))
                         .lineLimit(2)
                 }
                 Spacer(minLength: 8)
@@ -137,6 +138,8 @@ private struct UninstallRow: View {
 
     private static let iconCache = NSCache<NSString, NSImage>()
 
+    @State private var hovering = false
+
     private var icon: NSImage {
         if let cached = Self.iconCache.object(forKey: item.path as NSString) { return cached }
         let image = NSWorkspace.shared.icon(forFile: item.path)
@@ -149,7 +152,7 @@ private struct UninstallRow: View {
         HStack(spacing: 8) {
             Image(systemName: item.isSelected ? "checkmark.circle.fill" : "circle")
                 .font(model.theme.font(.body))
-                .foregroundStyle(item.isSelected ? Color.accentColor : model.theme.textColor.alpha(0.35))
+                .foregroundStyle(item.isSelected ? Color.accentColor : model.theme.secondaryText)
                 .frame(width: 16)
             Image(nsImage: icon)
                 .resizable()
@@ -163,23 +166,21 @@ private struct UninstallRow: View {
                     .truncationMode(.middle)
                 Text(FileSearchService.displayPath((item.path as NSString).deletingLastPathComponent))
                     .font(model.theme.font(.footnote))
-                    .foregroundStyle(model.theme.textColor.alpha(0.45))
+                    .foregroundStyle(model.theme.secondaryText)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
             Spacer(minLength: 8)
             Text(item.size.map(AppUninstaller.formatSize) ?? "")
                 .font(model.theme.font(.subheadline))
-                .foregroundStyle(model.theme.textColor.alpha(0.45))
+                .foregroundStyle(model.theme.secondaryText)
                 .monospacedDigit()
         }
         .padding(.horizontal, 8)
         .frame(height: 36)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(isSelected ? model.theme.focusedRow : model.theme.unfocusedRow.alpha(0.001))
-        )
+        .background(RowHighlight(theme: model.theme, selected: isSelected, hovering: hovering))
         .contentShape(RoundedRectangle(cornerRadius: 8))
+        .onHover { hovering = $0 }
         .opacity(model.uninstallInProgress ? 0.6 : 1)
     }
 }

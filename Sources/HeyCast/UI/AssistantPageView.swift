@@ -25,7 +25,7 @@ struct AssistantPageView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(listHidden
                                      ? AnyShapeStyle(Color.accentColor)
-                                     : AnyShapeStyle(model.theme.textColor.alpha(0.4)))
+                                     : AnyShapeStyle(model.theme.secondaryText))
                     .frame(width: 44, height: 16)
                     .overlay(PanelDragHandle {
                         withAnimation(.easeOut(duration: 0.15)) { listHidden.toggle() }
@@ -43,7 +43,7 @@ struct AssistantPageView: View {
                         if messages.isEmpty {
                             Text("Ask an agent — type a question and press Enter.\nConfigure agents in Settings → Assistant.")
                                 .font(model.theme.font(.body))
-                                .foregroundStyle(model.theme.textColor.alpha(0.5))
+                                .foregroundStyle(model.theme.secondaryText)
                                 .multilineTextAlignment(.center)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else {
@@ -74,7 +74,7 @@ struct AssistantPageView: View {
                     .transition(.move(edge: .leading).combined(with: .opacity))
 
                     Divider()
-                        .overlay(model.theme.textColor.alpha(0.15))
+                        .overlay(model.theme.separator)
                 }
 
                 detailPane
@@ -95,7 +95,7 @@ struct AssistantPageView: View {
                 .font(.system(size: 12))
                 .foregroundStyle(model.assistantPinned
                                  ? AnyShapeStyle(Color.accentColor)
-                                 : AnyShapeStyle(model.theme.textColor.alpha(0.45)))
+                                 : AnyShapeStyle(model.theme.secondaryText))
         }
         .buttonStyle(.plain)
         .help(model.assistantPinned
@@ -172,7 +172,7 @@ struct AssistantPageView: View {
                     if message.isUnread {
                         Text("new")
                             .font(model.theme.font(.footnoteEmphasized))
-                            .foregroundStyle(model.theme.textColor.alpha(0.5))
+                            .foregroundStyle(model.theme.secondaryText)
                     }
                 }
             } else {
@@ -199,7 +199,7 @@ struct AssistantPageView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                         .overlay(
                             RoundedRectangle(cornerRadius: 8)
-                                .stroke(model.theme.textColor.alpha(0.15), lineWidth: 1)
+                                .stroke(model.theme.separator, lineWidth: 1)
                         )
                         .help("Screenshot attached to this request")
                 }
@@ -212,7 +212,7 @@ struct AssistantPageView: View {
                     .padding(.vertical, 8)
                     .background(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(Color.accentColor.opacity(model.theme.isDark ? 0.35 : 0.18))
+                            .fill(model.theme.accentFill)
                     )
             }
         }
@@ -226,7 +226,7 @@ struct AssistantPageView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Label(message.agent, systemImage: "sparkles")
                     .font(model.theme.font(.footnoteEmphasized))
-                    .foregroundStyle(model.theme.textColor.alpha(0.5))
+                    .foregroundStyle(model.theme.secondaryText)
                 answer()
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -234,7 +234,7 @@ struct AssistantPageView: View {
             .padding(.vertical, 10)
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(model.theme.textColor.alpha(model.theme.isDark ? 0.07 : 0.045))
+                    .fill(model.theme.fill)
             )
             Spacer(minLength: 32)
         }
@@ -254,35 +254,41 @@ struct AssistantPageView: View {
                     ProgressView().scaleEffect(0.6)
                     Text("Waiting for \(message.agent)…")
                         .font(model.theme.font(.callout))
-                        .foregroundStyle(model.theme.textColor.alpha(0.5))
+                        .foregroundStyle(model.theme.secondaryText)
                 }
             }
         case .failed:
             VStack(alignment: .leading, spacing: 6) {
-                Text(message.error ?? "Request failed")
-                    .font(model.theme.font(.body))
-                    .foregroundStyle(.red.opacity(0.8))
+                Label {
+                    Text(message.error ?? "Request failed")
+                        .foregroundStyle(model.theme.textColor)
+                } icon: {
+                    Image(systemName: "exclamationmark.octagon.fill")
+                        .foregroundStyle(Color(nsColor: .systemRed))
+                }
+                .font(model.theme.font(.body))
                 if let detail = message.errorDetail, !detail.isEmpty {
                     DisclosureGroup("Details") {
                         Text(detail)
                             .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(model.theme.textColor.alpha(0.6))
+                            .foregroundStyle(model.theme.secondaryText)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .font(model.theme.font(.footnote))
-                    .foregroundStyle(model.theme.textColor.alpha(0.6))
+                    .foregroundStyle(model.theme.secondaryText)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         case .done:
             if let note = message.error, !note.isEmpty {
                 HStack(alignment: .top, spacing: 4) {
-                    Image(systemName: "exclamationmark.triangle")
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Color(nsColor: .systemOrange))
                     Text(note)
+                        .foregroundStyle(model.theme.secondaryText)
                 }
                 .font(model.theme.font(.subheadline))
-                .foregroundStyle(.orange.opacity(0.8))
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             MarkdownView(text: message.response ?? "", theme: model.theme)
@@ -300,7 +306,7 @@ struct AssistantPageView: View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         return HStack(alignment: .bottom, spacing: 6) {
             TextField("", text: $model.assistantReply,
-                      prompt: Text(placeholder).foregroundColor(model.theme.textColor.alpha(0.45)),
+                      prompt: Text(placeholder).foregroundColor(model.theme.secondaryText),
                       axis: .vertical)
                 .textFieldStyle(.plain)
                 .lineLimit(1...5)
@@ -314,7 +320,7 @@ struct AssistantPageView: View {
                     .font(.system(size: 18))
                     .foregroundStyle(canSend
                                      ? AnyShapeStyle(Color.accentColor)
-                                     : AnyShapeStyle(model.theme.textColor.alpha(0.25)))
+                                     : AnyShapeStyle(model.theme.tertiaryText))
             }
             .buttonStyle(.plain)
             .disabled(!canSend)
@@ -322,12 +328,10 @@ struct AssistantPageView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        // Theme backgrounds are near-transparent white in light mode, so tint
-        // with the text color instead and outline it — visible on any theme.
-        .background(shape.fill(model.theme.textColor.alpha(model.theme.isDark ? 0.08 : 0.05)))
+        .background(shape.fill(model.theme.fill))
         .overlay(
-            shape.strokeBorder(replyFocused ? Color.accentColor.opacity(0.8)
-                                            : model.theme.textColor.alpha(0.22),
+            shape.strokeBorder(replyFocused ? Color.accentColor
+                                            : model.theme.separator,
                                lineWidth: replyFocused ? 1.5 : 1)
         )
         .animation(.easeOut(duration: 0.12), value: replyFocused)
@@ -346,7 +350,8 @@ private struct AssistantRow: View {
         HStack(spacing: 8) {
             Image(systemName: statusIcon)
                 .font(model.theme.font(.callout))
-                .foregroundStyle(message.status == .failed ? Color.red.opacity(0.85) : model.theme.textColor.alpha(0.8))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(message.status == .failed ? Color(nsColor: .systemRed) : model.theme.textColor)
                 .frame(width: 16)
             VStack(alignment: .leading, spacing: 1) {
                 Text(message.title)
@@ -356,7 +361,7 @@ private struct AssistantRow: View {
                 Text(message.history.isEmpty ? message.agent
                      : "\(message.agent) · \(message.history.count + 1) messages")
                     .font(model.theme.font(.footnote))
-                    .foregroundStyle(model.theme.textColor.alpha(0.45))
+                    .foregroundStyle(model.theme.secondaryText)
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
@@ -367,7 +372,7 @@ private struct AssistantRow: View {
                 } label: {
                     Image(systemName: "trash")
                         .font(.system(size: 11))
-                        .foregroundStyle(model.theme.textColor.alpha(0.55))
+                        .foregroundStyle(model.theme.secondaryText)
                         .frame(width: 18, height: 18)
                         .contentShape(Rectangle())
                 }
@@ -376,17 +381,14 @@ private struct AssistantRow: View {
             } else if message.isUnread {
                 // Unread failures get a red dot so they don't read as answers.
                 Circle()
-                    .fill(message.status == .failed ? Color.red : Color.accentColor)
+                    .fill(message.status == .failed ? Color(nsColor: .systemRed) : Color.accentColor)
                     .frame(width: 7, height: 7)
                     .help(message.status == .failed ? "Failed — not viewed yet" : "Unread")
             }
         }
         .padding(.horizontal, 8)
         .frame(height: 36)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(isSelected ? model.theme.focusedRow : model.theme.unfocusedRow.alpha(0.001))
-        )
+        .background(RowHighlight(theme: model.theme, selected: isSelected, hovering: hovering))
         .onHover { hovering = $0 }
     }
 

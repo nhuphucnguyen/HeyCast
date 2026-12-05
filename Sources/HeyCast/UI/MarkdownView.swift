@@ -60,7 +60,7 @@ extension Theme {
                     .markdownTextStyle {
                         FontWeight(.semibold)
                         FontSize(14)
-                        ForegroundColor(t.textColor.alpha(0.9))
+                        ForegroundColor(t.textColor)
                     }
                     .markdownMargin(top: 8, bottom: 4)
             }
@@ -68,7 +68,7 @@ extension Theme {
                 FontFamilyVariant(.monospaced)
                 FontSize(12)
                 ForegroundColor(t.textColor)
-                BackgroundColor(t.textColor.alpha(0.12))
+                BackgroundColor(t.fill)
             }
             .link {
                 ForegroundColor(Color.accentColor)
@@ -84,7 +84,7 @@ extension Theme {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(
                         RoundedRectangle(cornerRadius: 8)
-                            .fill(t.secondaryBackground.alpha(0.6))
+                            .fill(t.fill)
                     )
                     .markdownMargin(top: 4, bottom: 8)
             }
@@ -94,12 +94,12 @@ extension Theme {
                     .padding(.vertical, 2)
                     .overlay(alignment: .leading) {
                         Rectangle()
-                            .fill(t.textColor.alpha(0.25))
+                            .fill(t.separator)
                             .frame(width: 3)
                     }
                     .markdownTextStyle {
                         FontStyle(.italic)
-                        ForegroundColor(t.textColor.alpha(0.85))
+                        ForegroundColor(t.secondaryText)
                     }
                     .markdownMargin(top: 4, bottom: 8)
             }

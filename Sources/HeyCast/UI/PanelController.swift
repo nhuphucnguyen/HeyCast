@@ -113,9 +113,11 @@ final class PanelController: NSObject, NSWindowDelegate {
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
         panel.delegate = self
-        panel.appearance = NSAppearance(named: model.theme.isDark ? .darkAqua : .aqua)
+        // The theme mode is applied to every window by LauncherModel
+        // (NSApp.appearance), so the panel and Settings always match.
+        panel.appearance = model.config.theme.mode.appearance
 
-        vibrancyView.material = .hudWindow
+        vibrancyView.material = .popover
         vibrancyView.blendingMode = .behindWindow
         vibrancyView.state = .active
         vibrancyView.wantsLayer = true
@@ -177,9 +179,9 @@ final class PanelController: NSObject, NSWindowDelegate {
             vibrancyView.isHidden = false
             vibrancyView.blendingMode = .behindWindow
             if model.theme.blur {
-                // .hudWindow is always dark and ignores appearance, which made the
-                // light theme unreadable; use a light-following material for light.
-                vibrancyView.material = model.theme.isDark ? .hudWindow : .windowBackground
+                // .popover follows the effective appearance (.hudWindow is
+                // always dark) and falls back to opaque under Reduce Transparency.
+                vibrancyView.material = .popover
             } else {
                 vibrancyView.material = .titlebar
                 vibrancyView.blendingMode = .withinWindow
@@ -452,10 +454,8 @@ final class PanelController: NSObject, NSWindowDelegate {
         }
     }
 
-    /// Re-apply appearance after a theme change.
+    /// Re-apply the background after a theme change.
     func refreshTheme() {
-        let appearance = NSAppearance(named: model.theme.isDark ? .darkAqua : .aqua)
-        if panel.appearance != appearance { panel.appearance = appearance }
         applyThemeBackground()
     }
 

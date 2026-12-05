@@ -12,6 +12,7 @@ final class StatusItemController {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         let icon = NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: "HeyCast")?
             .withSymbolConfiguration(.init(pointSize: 13, weight: .semibold))
+        icon?.isTemplate = true
         item.button?.image = icon
         item.menu = buildMenu()
         statusItem = item

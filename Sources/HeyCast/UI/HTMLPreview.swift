@@ -58,20 +58,20 @@ struct HTMLPreview: NSViewRepresentable {
         webView.loadHTMLString(Self.wrapped(html, theme: theme), baseURL: baseURL)
     }
 
-    private var themeKey: String { "\(theme.isDark)-\(theme.textColor.description)" }
+    private var themeKey: String { "\(theme.isDark)-\(theme.resolved(theme.textColor).cssColor)" }
 
     static func wrapped(_ bodyHTML: String, theme: Theme) -> String {
-        let textHex = NSColor(theme.textColor).cssHex
-        let mutedHex = NSColor(theme.textColor).withAlphaComponent(0.62).cssHex
-        let borderHex = NSColor(theme.textColor).withAlphaComponent(0.18).cssHex
-        let linkColor = theme.isDark ? "#6cb2f5" : "#0a66c2"
-        let codeBackground = theme.isDark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.06)"
+        let textColor = theme.resolved(theme.textColor).cssColor
+        let mutedColor = theme.resolved(theme.secondaryText).cssColor
+        let borderColor = theme.resolved(theme.separator).cssColor
+        let linkColor = theme.resolved(Color(nsColor: .linkColor)).cssColor
+        let codeBackground = theme.resolved(theme.fill).cssColor
         return """
         <!DOCTYPE html><html><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <style>
           :root { color-scheme: \(theme.isDark ? "dark" : "light"); }
-          body { margin: 0; padding: 10px 18px 18px; background: transparent; color: \(textHex);
+          body { margin: 0; padding: 10px 18px 18px; background: transparent; color: \(textColor);
                  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
                  font-size: 13px; line-height: 1.55; word-wrap: break-word;
                  -webkit-font-smoothing: antialiased; }
@@ -80,7 +80,7 @@ struct HTMLPreview: NSViewRepresentable {
           img { max-width: 100%; height: auto; border-radius: 8px; margin: 6px 0; }
           a { color: \(linkColor); text-decoration: none; }
           blockquote { margin: 8px 0; padding: 2px 0 2px 12px;
-                       border-left: 3px solid \(borderHex); color: \(mutedHex); }
+                       border-left: 3px solid \(borderColor); color: \(mutedColor); }
           pre { background: \(codeBackground); border-radius: 6px; padding: 8px 10px;
                 overflow-x: auto; font-size: 12px; }
           code { font-family: ui-monospace, Menlo, monospace; font-size: 12px;
@@ -88,7 +88,7 @@ struct HTMLPreview: NSViewRepresentable {
           pre code { background: transparent; padding: 0; }
           ul, ol { margin: 0 0 10px; padding-left: 22px; }
           li { margin-bottom: 4px; }
-          hr { border: 0; border-top: 1px solid \(borderHex); margin: 12px 0; }
+          hr { border: 0; border-top: 1px solid \(borderColor); margin: 12px 0; }
           iframe { max-width: 100%; border: 0; border-radius: 8px; }
           ::-webkit-scrollbar { width: 0; height: 0; }
         </style></head><body>\(bodyHTML)</body></html>
@@ -97,11 +97,13 @@ struct HTMLPreview: NSViewRepresentable {
 }
 
 private extension NSColor {
-    var cssHex: String {
+    /// rgba() keeps the alpha of label colors (labelColor is translucent).
+    var cssColor: String {
         guard let c = usingColorSpace(.sRGB) else { return "#888888" }
-        return String(format: "#%02x%02x%02x",
+        return String(format: "rgba(%d,%d,%d,%.3f)",
                       Int(round(c.redComponent * 255)),
                       Int(round(c.greenComponent * 255)),
-                      Int(round(c.blueComponent * 255)))
+                      Int(round(c.blueComponent * 255)),
+                      c.alphaComponent)
     }
 }

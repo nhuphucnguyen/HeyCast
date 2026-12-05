@@ -48,6 +48,7 @@ final class LauncherModel: ObservableObject {
     // MARK: config & stores
     var config: Config {
         didSet {
+            if config.theme.mode != oldValue.theme.mode { applyAppearance() }
             theme = Theme.resolve(config: config, systemDark: systemDark)
             // Only hotkey settings touch the global registrations — changing
             // e.g. window position must not re-register anything.
@@ -99,7 +100,9 @@ final class LauncherModel: ObservableObject {
     init() {
         config = Config.load()
         ranking = UsageStore.load()
-        theme = Theme.resolve(config: config, systemDark: NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+        NSApp.appearance = config.theme.mode.appearance
+        systemDark = Self.appIsDark
+        theme = Theme.resolve(config: config, systemDark: systemDark)
 
         observeSystemAppearance()
 
@@ -1332,6 +1335,8 @@ final class LauncherModel: ObservableObject {
     static let searchHeaderHeight: CGFloat = 56
     static let rowHeight: CGFloat = 48
     static let footerHeight: CGFloat = 26
+    /// Gap between the last list row and the footer.
+    static let listBottomInset: CGFloat = 8
     static let maxVisibleRows = 5
     static let chromePadding: CGFloat = 14
 
@@ -1367,7 +1372,7 @@ final class LauncherModel: ObservableObject {
         let listHeight = max(CGFloat(rowCount) * Self.rowHeight, actionPanelHeight)
         let height = Self.chromePadding + Self.searchHeaderHeight
             + listHeight
-            + (rowCount > 0 ? Self.footerHeight : 0)
+            + (rowCount > 0 ? Self.footerHeight + Self.listBottomInset : 0)
             + Self.chromePadding / 2
         return NSSize(width: Self.windowWidth, height: max(96, height))
     }
@@ -1405,26 +1410,40 @@ final class LauncherModel: ObservableObject {
 
     // MARK: - system appearance
 
-    private var appearanceObserver: Any?
+    private var appearanceObserver: NSKeyValueObservation?
 
+    /// The theme mode drives every window through NSApp.appearance: nil for
+    /// System (windows follow macOS live), a fixed aqua/darkAqua otherwise.
+    private func applyAppearance() {
+        let appearance = config.theme.mode.appearance
+        NSApp.appearance = appearance
+        // Ordered-out windows (a closed Settings window) otherwise keep the
+        // appearance they last resolved and reopen in the old theme.
+        for window in NSApp.windows { window.appearance = appearance }
+    }
+
+    private static var appIsDark: Bool {
+        NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    }
+
+    /// effectiveAppearance changes both when macOS switches Light/Dark (or
+    /// Increase Contrast) and when applyAppearance sets a fixed one.
     private func observeSystemAppearance() {
-        NotificationCenter.default.addObserver(
-            forName: NSNotification.Name("AppleInterfaceThemeChangedNotification"),
-            object: nil, queue: .main
-        ) { [weak self] _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+        appearanceObserver = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+            DispatchQueue.main.async {
                 guard let self else { return }
-                let dark = UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
-                self.setSystemDark(dark)
+                self.systemDark = Self.appIsDark
+                self.onLayoutChanged?()
             }
         }
     }
 
-    private func setSystemDark(_ dark: Bool) {
-        systemDark = dark
-        theme = Theme.resolve(config: config, systemDark: dark)
+    private var systemDark = LauncherModel.appIsDark {
+        didSet {
+            guard systemDark != oldValue else { return }
+            theme = Theme.resolve(config: config, systemDark: systemDark)
+        }
     }
-    private var systemDark = true { didSet { theme = Theme.resolve(config: config, systemDark: systemDark) } }
 
     // MARK: - ranking persistence
 
