@@ -128,10 +128,14 @@ pure Apple frameworks so every feature leans on the platform directly.
   "defaultAgent": "glm"
   ```
 
-  API keys are kept in the login Keychain, one item per agent alias;
-  config.json keeps only an `apiKeyRef`. A plaintext `apiKey` added to
-  config.json by hand moves to the Keychain on the next load. config.json
-  is written with 0600 permissions. (OAuth for MCP servers is planned.)
+  API keys are kept in the login Keychain, one item per provider
+  (`provider:<preset id>`) or, for custom agents, per server host
+  (`host:<host>`), shared by every agent that uses it. Settings → Assistant
+  → API keys lists them with Replace and Delete; keys are never removed
+  automatically. A plaintext `apiKey` added to config.json by hand (or a
+  per-agent key from older builds) moves to its provider's entry on the next
+  load. config.json is written with 0600 permissions. (OAuth for MCP
+  servers is planned.)
 
 **Platform-native plumbing**
 - Global hotkeys via Carbon `RegisterEventHotKey` — no permissions needed

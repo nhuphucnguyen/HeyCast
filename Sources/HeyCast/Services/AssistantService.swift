@@ -263,7 +263,7 @@ final class AssistantService {
         request.httpMethod = "POST"
         request.timeoutInterval = 120
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if let key = agent.apiKey, !key.isEmpty {
+        if let key = agent.resolvedAPIKey {
             request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         }
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
@@ -351,7 +351,7 @@ final class AssistantService {
         request.httpMethod = "POST"
         request.timeoutInterval = 120
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if let key = agent.apiKey, !key.isEmpty {
+        if let key = agent.resolvedAPIKey {
             request.setValue(key, forHTTPHeaderField: "x-api-key")
         }
         request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
@@ -428,7 +428,7 @@ final class AssistantService {
             request.timeoutInterval = 120
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
-            if let key = agent.apiKey, !key.isEmpty {
+            if let key = agent.resolvedAPIKey {
                 request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
             }
             request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
