@@ -23,11 +23,10 @@ VERSION="1.0.0"
 echo "==> swift build (release)"
 DEVELOPER_DIR="$DEVELOPER_DIR" swift build -c release
 
-echo "==> generating icon"
-rm -rf "$BUILD_DIR/AppIcon.iconset"
-swift scripts/make_icon.swift "$BUILD_DIR/AppIcon.iconset" >/dev/null
+echo "==> building icon"
+# PNGs are rendered from assets/icon/*.svg by scripts/render_icon.js.
 rm -rf "$BUILD_DIR/$APP_NAME.icns"
-iconutil -c icns "$BUILD_DIR/AppIcon.iconset" -o "$BUILD_DIR/$APP_NAME.icns"
+iconutil -c icns "assets/AppIcon.iconset" -o "$BUILD_DIR/$APP_NAME.icns"
 
 echo "==> assembling $APP"
 rm -rf "$APP"

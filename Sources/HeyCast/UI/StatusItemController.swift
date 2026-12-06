@@ -10,9 +10,7 @@ final class StatusItemController {
         self.model = model
         guard model.config.showTrayIcon else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        let icon = NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: "HeyCast")?
-            .withSymbolConfiguration(.init(pointSize: 13, weight: .semibold))
-        item.button?.image = icon
+        item.button?.image = BrandGlyph.menuBarImage()
         item.menu = buildMenu()
         statusItem = item
     }
@@ -28,7 +26,7 @@ final class StatusItemController {
         }
     }
 
-    /// Unread assistant responses show as a small dot next to the bolt —
+    /// Unread assistant responses show as a small dot next to the spark —
     /// no extra menu bar icon.
     func updateBadge(unread: Int) {
         statusItem?.button?.title = unread > 0 ? " •" : ""

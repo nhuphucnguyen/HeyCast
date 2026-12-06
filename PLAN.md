@@ -87,7 +87,7 @@ Sources/HeyCast/
 
 scripts/
 ├── make_app.sh              # assemble HeyCast.app from `swift build` output
-├── make_icon.swift          # draw the app icon, emit .icns
+├── render_icon.js           # render assets/AppIcon.iconset from assets/icon/*.svg
 └── gen_emoji.py             # regenerate emoji.json from Unicode data
 ```
 

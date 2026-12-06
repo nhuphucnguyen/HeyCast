@@ -704,7 +704,7 @@ final class LauncherModel: ObservableObject {
             ResultItem(id: "builtin-reload", title: "Reload HeyCast", subtitle: "Reloads config & apps",
                        icon: .symbol("arrow.clockwise"), searchName: "reload", action: .reload),
             ResultItem(id: "builtin-version", title: "HeyCast v\(Self.appVersion)", subtitle: "Ready when you are.",
-                       icon: .symbol("bolt.fill"), action: .display),
+                       icon: .app(NSApp.applicationIconImage), action: .display),
         ]
         // favourites toggle hint for app rows is handled in the row UI
         out.append(contentsOf: extensions.commands(self))
