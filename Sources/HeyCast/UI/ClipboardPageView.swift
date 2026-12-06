@@ -15,7 +15,7 @@ struct ClipboardPageView: View {
                 if items.isEmpty {
                     Text("Copy something to use the clipboard history")
                         .font(model.theme.font(.body))
-                        .foregroundStyle(model.theme.textColor.alpha(0.5))
+                        .foregroundStyle(model.theme.secondaryText)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -61,7 +61,7 @@ struct ClipboardPageView: View {
             .frame(width: 210)
 
             Divider()
-                .overlay(model.theme.textColor.alpha(0.15))
+                .overlay(model.theme.separator)
 
             previewPane
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -87,7 +87,7 @@ struct ClipboardPageView: View {
                             .onTapGesture { model.onShowImageViewer?() }
                     } else {
                         Text("Unreadable image")
-                            .foregroundStyle(model.theme.textColor.alpha(0.5))
+                            .foregroundStyle(model.theme.secondaryText)
                     }
                 case .text, .url:
                     ScrollView {
@@ -98,12 +98,12 @@ struct ClipboardPageView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .padding(8)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(.ultraThinMaterial))
+                    .background(RoundedRectangle(cornerRadius: 8).fill(model.theme.fill))
                 }
                 HStack {
                     if selected.kind == .url, let text = selected.text, let url = URL(string: text) {
                         Button {
-                            NSWorkspace.shared.open(url)
+                            LauncherModel.launchApp(at: url)
                         } label: {
                             Image(systemName: "safari")
                         }
@@ -143,7 +143,7 @@ struct ClipboardPageView: View {
                 }
                 Text(metaLine(for: selected))
                     .font(model.theme.font(.subheadline))
-                    .foregroundStyle(model.theme.textColor.alpha(0.5))
+                    .foregroundStyle(model.theme.secondaryText)
                     .lineLimit(1)
             } else {
                 Spacer()
@@ -189,7 +189,7 @@ private struct ClipboardRow: View {
                     .clipShape(RoundedRectangle(cornerRadius: 4))
                     .overlay(
                         RoundedRectangle(cornerRadius: 4)
-                            .stroke(model.theme.textColor.alpha(0.15))
+                            .stroke(model.theme.separator)
                     )
             } else {
                 Text(entry.preview)
@@ -202,26 +202,23 @@ private struct ClipboardRow: View {
             if index < 9 {
                 Text("\(index + 1)")
                     .font(model.theme.font(.footnoteEmphasized))
-                    .foregroundStyle(model.theme.textColor.alpha(0.35))
+                    .foregroundStyle(model.theme.secondaryText)
                     .frame(width: 10)
             }
             if entry.copies > 1 {
                 Text("×\(entry.copies)")
                     .font(model.theme.font(.subheadline))
-                    .foregroundStyle(model.theme.textColor.alpha(0.45))
+                    .foregroundStyle(model.theme.secondaryText)
             }
             if entry.isPinned {
                 Image(systemName: "pin.fill")
                     .font(model.theme.font(.footnote))
-                    .foregroundStyle(model.theme.textColor.alpha(0.55))
+                    .foregroundStyle(model.theme.secondaryText)
             }
         }
         .padding(.horizontal, 8)
         .frame(height: 34)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(isSelected ? model.theme.focusedRow : model.theme.unfocusedRow.alpha(0.001))
-        )
+        .background(RowHighlight(theme: model.theme, selected: isSelected))
     }
 
     // Show the app the copy came from (Maccy-style) when known; fall back
@@ -234,7 +231,7 @@ private struct ClipboardRow: View {
         } else {
             Image(systemName: iconName)
                 .font(model.theme.font(.callout))
-                .foregroundStyle(model.theme.textColor.alpha(0.8))
+                .foregroundStyle(model.theme.textColor)
         }
     }
 

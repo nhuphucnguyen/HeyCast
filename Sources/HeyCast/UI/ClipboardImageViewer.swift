@@ -94,9 +94,11 @@ private struct ClipboardImageViewerView: View {
                 // moving it). Stay open on a placeholder — closing here would
                 // make the viewer flap shut whenever a background clipboard
                 // capture re-sorts the list under the selection.
+                // Always-dark media backdrop (like Quick Look), so the
+                // white text is fixed rather than semantic.
                 Text("Select an image entry")
                     .font(.system(size: 13))
-                    .foregroundStyle(.white.opacity(0.4))
+                    .foregroundStyle(.white.opacity(0.75))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color.black.opacity(0.92))
                     .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -129,7 +131,10 @@ private struct ClipboardImageViewerView: View {
         .overlay(alignment: .bottom) {
             Text("Esc or click to close · pinch to zoom, up to 8×")
                 .font(.system(size: 11))
-                .foregroundStyle(.white.opacity(0.45))
+                .foregroundStyle(.white.opacity(0.9))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Capsule().fill(Color.black.opacity(0.6)))
                 .padding(.bottom, 10)
         }
         .onTapGesture { onClose() }

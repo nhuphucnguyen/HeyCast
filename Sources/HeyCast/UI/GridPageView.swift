@@ -10,7 +10,7 @@ struct GridPageView: View {
         if content.items.isEmpty {
             Text("No results")
                 .font(model.theme.font(.body))
-                .foregroundStyle(model.theme.textColor.alpha(0.45))
+                .foregroundStyle(model.theme.secondaryText)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             grid
@@ -27,7 +27,7 @@ struct GridPageView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(section.title)
                                 .font(model.theme.font(.subheadlineEmphasized))
-                                .foregroundStyle(model.theme.textColor.alpha(0.5))
+                                .foregroundStyle(model.theme.secondaryText)
                                 .padding(.leading, 2)
                             LazyVGrid(columns: columns, spacing: spacing) {
                                 // One identity per cell — the flat index — shared with scrollTo;
@@ -69,7 +69,7 @@ private struct GridCell: View {
             .fill(background)
             .overlay(
                 RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(model.theme.textColor.alpha(isSelected ? 0.35 : 0), lineWidth: 1.5)
+                    .strokeBorder(isSelected ? model.theme.secondaryText : Color.clear, lineWidth: 1.5)
             )
             .overlay(glyph)
             .aspectRatio(1, contentMode: .fit)
@@ -88,7 +88,7 @@ private struct GridCell: View {
 
     private var background: Color {
         if isSelected { return model.theme.focusedRow }
-        return model.theme.textColor.alpha(hovering ? 0.1 : 0.05)
+        return hovering ? model.theme.focusedRow.opacity(0.7) : model.theme.fill
     }
 
     @ViewBuilder
@@ -98,6 +98,8 @@ private struct GridCell: View {
             Text(text).font(.system(size: 34)).foregroundStyle(model.theme.textColor)
         case .symbol(let name):
             Image(systemName: name).font(.system(size: 26))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(model.theme.textColor)
         case .app(let image):
             Image(nsImage: image).resizable().interpolation(.high).padding(12)
         case .none:

@@ -58,6 +58,8 @@ public final class NotesStore {
     deinit { sqlite3_close(db) }
 
     // MARK: - writes
+    // Writes run asynchronously on the serial queue; reads (sync) queue up
+    // behind them, so a read always sees earlier writes.
 
     @discardableResult
     public func create(kind: NoteItem.Kind, title: String?, body: String,
@@ -66,16 +68,16 @@ public final class NotesStore {
         let item = NoteItem(id: NoteID.make(at: now), kind: kind, title: title, body: body,
                             context: context, status: .open, tags: [], pinned: nil,
                             createdAt: now, updatedAt: now, deletedAt: nil)
-        let ok = queue.sync { () -> Bool in
+        guard db != nil else { return nil }
+        queue.async { [self] in
             let done = run("""
                 INSERT INTO items (id, kind, title, body, context, status, created_at, updated_at)
                 VALUES (?, ?, ?, ?, ?, 'open', ?, ?)
                 """, [item.id, kind.rawValue, title, body, Self.encode(context),
                       Self.ms(now), Self.ms(now)])
-            if done { reindex(id: item.id) }
-            return done
+            if done { reindex(id: item.id) } else { NSLog("NotesStore: failed to insert %@", item.id) }
         }
-        return ok ? item : nil
+        return item
     }
 
     public func update(id: String, title: String?, body: String) {
@@ -85,7 +87,7 @@ public final class NotesStore {
     public func setContext(id: String, _ context: NoteContext?) {
         // Context arrives asynchronously after capture; it is metadata, so it
         // does not move the item in "recently updated" ordering.
-        queue.sync {
+        queue.async { [self] in
             _ = run("UPDATE items SET context = ?, rev = rev + 1, dirty = 1 WHERE id = ?",
                     [Self.encode(context), id])
             reindex(id: id)
@@ -103,10 +105,10 @@ public final class NotesStore {
     /// Pins at the end of the pinned list, or unpins.
     public func setPinned(id: String, _ pinned: Bool) {
         if pinned {
-            let next = queue.sync { () -> Double in
-                (doubleQuery("SELECT MAX(pinned) FROM items WHERE pinned IS NOT NULL") ?? 0) + 1
+            queue.async { [self] in
+                let next = (doubleQuery("SELECT MAX(pinned) FROM items WHERE pinned IS NOT NULL") ?? 0) + 1
+                applyMutation(id, "pinned = ?", [next])
             }
-            mutate(id, "pinned = ?", [next])
         } else {
             mutate(id, "pinned = NULL", [])
         }
@@ -121,7 +123,7 @@ public final class NotesStore {
     }
 
     public func permanentlyDelete(id: String) {
-        queue.sync {
+        queue.async { [self] in
             unindex(id: id)
             _ = run("DELETE FROM items WHERE id = ?", [id])
         }
@@ -130,7 +132,7 @@ public final class NotesStore {
     /// Drops tombstones older than the retention window.
     public func purgeDeleted(olderThanDays days: Int = NotesStore.deletedRetentionDays) {
         let cutoff = Self.ms(Date().addingTimeInterval(-Double(days) * 86_400))
-        queue.sync {
+        queue.async { [self] in
             for id in strings("SELECT id FROM items WHERE deleted_at IS NOT NULL AND deleted_at < ?", [cutoff]) {
                 unindex(id: id)
             }
@@ -192,11 +194,13 @@ public final class NotesStore {
     private static let columns = "id, kind, title, body, context, status, tags, pinned, created_at, updated_at, deleted_at"
 
     private func mutate(_ id: String, _ assignments: String, _ args: [Any?]) {
-        queue.sync {
-            _ = run("UPDATE items SET \(assignments), updated_at = ?, rev = rev + 1, dirty = 1 WHERE id = ?",
-                    args + [Self.ms(Date()), id])
-            reindex(id: id)
-        }
+        queue.async { [self] in applyMutation(id, assignments, args) }
+    }
+
+    private func applyMutation(_ id: String, _ assignments: String, _ args: [Any?]) {
+        _ = run("UPDATE items SET \(assignments), updated_at = ?, rev = rev + 1, dirty = 1 WHERE id = ?",
+                args + [Self.ms(Date()), id])
+        reindex(id: id)
     }
 
     /// The FTS row shares the item's `seq` as its rowid; rewrite it after

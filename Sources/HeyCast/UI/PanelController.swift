@@ -113,9 +113,11 @@ final class PanelController: NSObject, NSWindowDelegate {
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
         panel.delegate = self
-        panel.appearance = NSAppearance(named: model.theme.isDark ? .darkAqua : .aqua)
+        // The theme mode is applied to every window by LauncherModel
+        // (NSApp.appearance), so the panel and Settings always match.
+        panel.appearance = model.config.theme.mode.appearance
 
-        vibrancyView.material = .hudWindow
+        vibrancyView.material = .popover
         vibrancyView.blendingMode = .behindWindow
         vibrancyView.state = .active
         vibrancyView.wantsLayer = true
@@ -177,9 +179,9 @@ final class PanelController: NSObject, NSWindowDelegate {
             vibrancyView.isHidden = false
             vibrancyView.blendingMode = .behindWindow
             if model.theme.blur {
-                // .hudWindow is always dark and ignores appearance, which made the
-                // light theme unreadable; use a light-following material for light.
-                vibrancyView.material = model.theme.isDark ? .hudWindow : .windowBackground
+                // .popover follows the effective appearance (.hudWindow is
+                // always dark) and falls back to opaque under Reduce Transparency.
+                vibrancyView.material = .popover
             } else {
                 vibrancyView.material = .titlebar
                 vibrancyView.blendingMode = .withinWindow
@@ -452,28 +454,34 @@ final class PanelController: NSObject, NSWindowDelegate {
         }
     }
 
-    /// Re-apply appearance after a theme change.
+    /// Re-apply the background after a theme change.
     func refreshTheme() {
-        let appearance = NSAppearance(named: model.theme.isDark ? .darkAqua : .aqua)
-        if panel.appearance != appearance { panel.appearance = appearance }
         applyThemeBackground()
     }
 
+    #if DEBUG
     /// Capture this window's rendered content (allowed for the owning process
     /// without Screen Recording permission).
     func capturePanel(to url: URL) {
         captureWindow(panel, to: url)
     }
 
-    /// Capture every app window (panel + settings) to /tmp for verification.
+    /// Per-user temporary directory (not world-readable /tmp).
+    static var debugCaptureDirectory: URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("HeyCast", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        return dir
+    }
+
+    /// Capture every app window (panel + settings) for verification.
     func captureAllWindows() {
         for (index, window) in NSApp.windows.enumerated() where window.isVisible && window.frame.width > 1 && window.windowNumber > 0 {
             let label = window == panel ? "panel" : "win\(index)"
-            captureWindow(window, to: URL(fileURLWithPath: "/tmp/heycast_\(label).png"))
+            captureWindow(window, to: Self.debugCaptureDirectory.appendingPathComponent("heycast_\(label).png"))
         }
         // Child windows (the image viewer) don't appear in NSApp.windows.
         for window in panel.childWindows ?? [] {
-            captureWindow(window, to: URL(fileURLWithPath: "/tmp/heycast_viewer.png"))
+            captureWindow(window, to: Self.debugCaptureDirectory.appendingPathComponent("heycast_viewer.png"))
         }
     }
 
@@ -485,11 +493,13 @@ final class PanelController: NSObject, NSWindowDelegate {
         if let cgImage = CGWindowListCreateImage(.infinite, .optionIncludingWindow, windowID, [.bestResolution]) {
             let rep = NSBitmapImageRep(cgImage: cgImage)
             if let png = rep.representation(using: .png, properties: [:]) {
-                try? png.write(to: url)
+                try? png.write(to: url, options: .atomic)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
                 NSLog("%@", "HeyCast: captured \(url.path)")
             }
         }
     }
+    #endif
 
     // MARK: NSWindowDelegate
 

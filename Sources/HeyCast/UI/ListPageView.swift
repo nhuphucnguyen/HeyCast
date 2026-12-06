@@ -12,7 +12,7 @@ struct ListPageView: View {
                         if !section.title.isEmpty {
                             Text(section.title)
                                 .font(model.theme.font(.subheadlineEmphasized))
-                                .foregroundStyle(model.theme.textColor.alpha(0.5))
+                                .foregroundStyle(model.theme.secondaryText)
                                 .padding(.leading, 10)
                                 .padding(.top, 4)
                         }
@@ -25,6 +25,7 @@ struct ListPageView: View {
                     }
                 }
                 .padding(.horizontal, 10)
+                .padding(.bottom, LauncherModel.listBottomInset)
             }
             .onChange(of: model.selectedIndex) { index in
                 guard content.items.indices.contains(index) else { return }

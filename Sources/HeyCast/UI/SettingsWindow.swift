@@ -37,6 +37,12 @@ final class SettingsWindowController {
 
     func show(model: LauncherModel, tab: SettingsTab = .general, addAgent: Bool = false, editAgentIndex: Int? = nil) {
         self.model = model
+        // A closed (ordered-out) window keeps the appearance it last
+        // resolved even after NSApp.appearance changes, so reopen fresh.
+        if let existing = window, !existing.isVisible {
+            existing.contentView = nil
+            window = nil
+        }
         if window == nil {
             NSLog("HeyCast: creating settings window")
             let window = NSWindow(
@@ -61,10 +67,12 @@ final class SettingsWindowController {
             window.level = .floating
             self.window = window
         }
-        window?.appearance = NSAppearance(named: model.theme.isDark ? .darkAqua : .aqua)
-        // Rebuild the view on every open so the draft reflects changes made
-        // elsewhere (tray menu, edited config.json + Refresh) while closed,
-        // and so the background material follows the current theme config.
+        // Same appearance as NSApp (nil = follow macOS live); LauncherModel
+        // updates it on theme changes. Rebuild the view on every open so the
+        // draft reflects changes made elsewhere (tray menu, edited
+        // config.json + Refresh) while closed, and so the background follows
+        // the Liquid Glass setting.
+        window?.appearance = model.config.theme.mode.appearance
         window?.contentView = Self.makeContentView(model: model, tab: tab, addAgent: addAgent, editAgentIndex: editAgentIndex)
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -86,7 +94,7 @@ final class SettingsWindowController {
             return glass
         }
         let vibrancy = NSVisualEffectView()
-        vibrancy.material = model.theme.isDark ? .hudWindow : .windowBackground
+        vibrancy.material = .windowBackground
         vibrancy.blendingMode = .behindWindow
         vibrancy.state = .active
         hosting.translatesAutoresizingMaskIntoConstraints = false
@@ -107,7 +115,9 @@ final class SettingsWindowController {
 
 struct SettingsView: View {
     @ObservedObject var model: LauncherModel
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var draft: Config
+    @State private var persistedDraft: Config
     @State private var tab: SettingsTab
     @State private var newShellCommand = ""
     @State private var newShellAlias = ""
@@ -124,6 +134,15 @@ struct SettingsView: View {
     }
 
     @State private var agentSheet: AgentSheetContext?
+    /// Keychain/fallback accounts with a saved provider key.
+    @State private var savedKeyAccounts: [String] = []
+    @State private var keySheetAccount: KeyAccount?
+    @State private var pendingKeyDelete: KeyAccount?
+
+    private struct KeyAccount: Identifiable {
+        let account: String
+        var id: String { account }
+    }
     @State private var initialAddPending = false
     @State private var initialEditIndex: Int?
 
@@ -131,6 +150,7 @@ struct SettingsView: View {
          initialEditIndex: Int? = nil) {
         self.model = model
         _draft = State(initialValue: model.config)
+        _persistedDraft = State(initialValue: model.config)
         _tab = State(initialValue: initialTab)
         _initialAddPending = State(initialValue: initialAdd)
         _initialEditIndex = State(initialValue: initialEditIndex)
@@ -146,6 +166,15 @@ struct SettingsView: View {
         // Fill the whole window (including the full-size-content titlebar
         // strip); the sidebar's top padding clears the traffic lights.
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            // Same scrim as the launcher: keeps the form legible over the
+            // glass whatever is behind it; opaque under Reduce Transparency.
+            if reduceTransparency {
+                Color(nsColor: .windowBackgroundColor)
+            } else {
+                Theme.scrim(glass: model.config.theme.liquidGlass && liquidGlassSupported)
+            }
+        }
         .onAppear {
             if initialAddPending {
                 initialAddPending = false
@@ -154,7 +183,16 @@ struct SettingsView: View {
                 agentSheet = AgentSheetContext(index: editIndex, agent: draft.agents[editIndex])
             }
         }
-        .onDisappear { persist() }
+        // Only flush edits not yet saved (e.g. a text field left without
+        // ↵). An unchanged draft must not be written back: it would revert
+        // changes made since this view opened — config.json edits, or the
+        // previous Settings view disappearing when the window is reopened.
+        .onDisappear { if draft != persistedDraft { persist() } }
+        // Theme edited elsewhere (config.json) while open: keep the picker true.
+        .onChange(of: model.config.theme) { theme in
+            draft.theme = theme
+            persistedDraft.theme = theme
+        }
     }
 
     /// System-Settings-style shell: an icon sidebar floating on the window's
@@ -219,6 +257,7 @@ struct SettingsView: View {
 
     private func persist() {
         model.updateConfig(draft)
+        persistedDraft = draft
     }
 
     /// Inline complaint for hand-typed config values the recorder wouldn't
@@ -398,17 +437,63 @@ struct SettingsView: View {
             Section {
                 Text("Ask from anywhere: \"\(draft.assistantPrefix)alias your question\" + Enter, or ⌘↵ for the default agent. On the Assistant page, type and press Enter. The panel hides immediately; the answer arrives as a notification and waits in the Assistant inbox.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
-                Text("API keys are stored in config.json (~/Library/Application Support/HeyCast). Keep the file private; Keychain storage is planned.")
+            }
+            Section("API keys") {
+                if savedKeyAccounts.isEmpty {
+                    Text("No saved keys.")
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                }
+                ForEach(savedKeyAccounts, id: \.self) { account in
+                    LabeledContent {
+                        HStack(spacing: 8) {
+                            Button("Replace…") { keySheetAccount = KeyAccount(account: account) }
+                                .buttonStyle(.borderless)
+                            Button("Delete", role: .destructive) { pendingKeyDelete = KeyAccount(account: account) }
+                                .buttonStyle(.borderless)
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(Self.keyAccountLabel(account))
+                                .font(.system(size: 13, weight: .medium))
+                            Text(keyUsage(account))
+                                .font(.system(size: 11)).foregroundStyle(.secondary)
+                                .lineLimit(1).truncationMode(.tail)
+                        }
+                    }
+                }
+                Text("One key per provider (or per server for custom agents), shared by every agent that uses it, stored in your login Keychain. Keys are removed only from here.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
+        .onAppear { refreshSavedKeys() }
+        .sheet(item: $keySheetAccount) { item in
+            APIKeySheet(title: "Replace key — \(Self.keyAccountLabel(item.account))") { key in
+                storeKey(key, for: item.account)
+            }
+        }
+        .confirmationDialog("Delete the saved API key?",
+                            isPresented: Binding(get: { pendingKeyDelete != nil },
+                                                 set: { if !$0 { pendingKeyDelete = nil } }),
+                            presenting: pendingKeyDelete) { item in
+            Button("Delete \(Self.keyAccountLabel(item.account))", role: .destructive) {
+                draft.deleteAPIKey(for: item.account)
+                persist()
+                refreshSavedKeys()
+            }
+        } message: { item in
+            Text("\(keyUsage(item.account)). Agents using it will send no key until you enter a new one.")
+        }
         .sheet(item: $agentSheet) { context in
             AgentFormSheet(
                 existing: context.agent,
+                savedKeyAccounts: Set(savedKeyAccounts),
                 takenAliases: Set(draft.agents.map(\.alias))
-                    .subtracting(context.agent.map { [$0.alias] } ?? [])) { updated in
+                    .subtracting(context.agent.map { [$0.alias] } ?? [])) { updated, newKey in
+                if let newKey, let account = updated.keyAccount {
+                    storeKey(newKey, for: account)
+                }
                 if let index = context.index {
                     let oldAlias = context.agent?.alias
                     draft.agents[index] = updated
@@ -422,13 +507,70 @@ struct SettingsView: View {
         }
     }
 
+    private func refreshSavedKeys() {
+        savedKeyAccounts = draft.savedKeyAccounts
+    }
+
+    private func storeKey(_ key: String, for account: String) {
+        draft.storeAPIKey(key, for: account)
+        persist()
+        refreshSavedKeys()
+    }
+
+    static func keyAccountLabel(_ account: String) -> String {
+        if account.hasPrefix("provider:") {
+            let id = String(account.dropFirst("provider:".count))
+            return WellknownProviders.provider(id: id)?.displayName ?? id
+        }
+        if account.hasPrefix("host:") { return String(account.dropFirst("host:".count)) }
+        return "\(account) (old per-agent key)"
+    }
+
+    private func keyUsage(_ account: String) -> String {
+        let users = draft.agents.filter { $0.keyAccount == account }.map(\.name)
+        return users.isEmpty ? "Not used by any agent" : "Used by " + users.joined(separator: ", ")
+    }
+
+    /// Enter or replace one provider key. Enter saves, Escape cancels.
+    struct APIKeySheet: View {
+        let title: String
+        var onSave: (String) -> Void
+        @Environment(\.dismiss) private var dismiss
+        @State private var key = ""
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(title).font(.headline)
+                SecureField("New API key", text: $key)
+                    .textFieldStyle(.roundedBorder)
+                HStack {
+                    Spacer()
+                    Button("Cancel", role: .cancel) { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                    Button("Save") {
+                        onSave(key.trimmingCharacters(in: .whitespacesAndNewlines))
+                        dismiss()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .padding(20)
+            .frame(width: 380)
+        }
+    }
+
     /// Focused agent dialog (add + edit): label above each bordered field so
-    /// it's obvious what goes where. Enter saves, Escape cancels. The stored
-    /// API key is kept unless a new one is typed.
+    /// it's obvious what goes where. Enter saves, Escape cancels. The key
+    /// belongs to the provider, not the agent: the provider's saved key is
+    /// kept unless a new one is typed, which replaces it for every agent on
+    /// that provider. onSave gets the typed key, or nil.
     struct AgentFormSheet: View {
     let existing: AgentConfig?
+    var savedKeyAccounts: Set<String>
     var takenAliases: Set<String>
-    var onSave: (AgentConfig) -> Void
+    var onSave: (AgentConfig, String?) -> Void
 
     /// Picker value for the reasoning-effort row. providerDefault sends no
     /// reasoning_effort field, so the provider's own default applies
@@ -453,9 +595,10 @@ struct SettingsView: View {
         }
     }
 
-    init(existing: AgentConfig? = nil, takenAliases: Set<String>,
-         onSave: @escaping (AgentConfig) -> Void) {
+    init(existing: AgentConfig? = nil, savedKeyAccounts: Set<String>, takenAliases: Set<String>,
+         onSave: @escaping (AgentConfig, String?) -> Void) {
         self.existing = existing
+        self.savedKeyAccounts = savedKeyAccounts
         self.takenAliases = takenAliases
         self.onSave = onSave
         _providerID = State(initialValue: existing?.provider)
@@ -512,6 +655,19 @@ struct SettingsView: View {
         }
     }
 
+    private var keyAccount: String? {
+        AgentConfig.keyAccount(provider: providerID, type: type, baseURL: baseURL)
+    }
+    private var hasSavedKey: Bool {
+        keyAccount.map(savedKeyAccounts.contains) ?? false
+    }
+    private var typedKey: String {
+        apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    private var keyHasNoHome: Bool {
+        !typedKey.isEmpty && keyAccount == nil
+    }
+
     private var aliasClean: String {
         alias.trimmingCharacters(in: .whitespaces).lowercased()
     }
@@ -526,6 +682,7 @@ struct SettingsView: View {
             && !aliasHasSpace
             && !baseURL.trimmingCharacters(in: .whitespaces).isEmpty
             && !takenAliases.contains(aliasClean)
+            && !keyHasNoHome
     }
     private var problem: String? {
         if name.trimmingCharacters(in: .whitespaces).isEmpty && aliasClean.isEmpty { return nil }
@@ -534,6 +691,7 @@ struct SettingsView: View {
         if aliasClean.isEmpty { return "Alias is required" }
         if aliasHasSpace { return "Alias cannot contain spaces — use _ instead" }
         if baseURL.trimmingCharacters(in: .whitespaces).isEmpty { return "URL is required" }
+        if keyHasNoHome { return "Base URL needs a host to save the key" }
         return nil
     }
 
@@ -571,7 +729,7 @@ struct SettingsView: View {
                 Text("Provider").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                 Picker("", selection: Binding(
                     get: { providerID },
-                    set: { providerID = $0; applyPreset($0) })) {
+                    set: { providerID = $0; apiKey = ""; applyPreset($0) })) {
                     ForEach(WellknownProviders.all, id: \.id) { provider in
                         Text(provider.displayName).tag(Optional(provider.id))
                     }
@@ -635,9 +793,9 @@ struct SettingsView: View {
                         .textFieldStyle(.roundedBorder)
                 }
             }
-            field("API Key") {
-                SecureField(existing?.apiKey != nil
-                            ? "Saved — leave empty to keep it"
+            field(hasSavedKey ? "API Key — Key saved ✓ (shared by this provider's agents)" : "API Key") {
+                SecureField(hasSavedKey
+                            ? "••••••••  leave empty to keep it"
                             : (preset?.keyPlaceholder ?? "Bearer token"),
                             text: $apiKey)
                     .textFieldStyle(.roundedBorder)
@@ -679,9 +837,6 @@ struct SettingsView: View {
                         baseURL: base,
                         model: (type == "mcp" || modelOrTool.isEmpty) ? nil : modelOrTool,
                         tool: (type == "mcp" && !modelOrTool.isEmpty) ? modelOrTool : nil,
-                        // Empty key field keeps the stored one (masked fields
-                        // can't echo secrets back).
-                        apiKey: apiKey.isEmpty ? existing?.apiKey : apiKey,
                         // Presets use one multimodal model on one endpoint, so
                         // the separate vision fields are cleared.
                         visionModel: preset != nil ? nil : (visionModel.isEmpty ? existing?.visionModel : visionModel),
@@ -690,7 +845,8 @@ struct SettingsView: View {
                         // clears the preset link; unknown ids hand-written in
                         // config.json survive an edit round-trip.
                         provider: providerID,
-                        reasoningEffort: reasoningValue))
+                        reasoningEffort: reasoningValue),
+                           typedKey.isEmpty ? nil : typedKey)
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)

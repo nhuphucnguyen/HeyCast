@@ -82,7 +82,8 @@ pure Apple frameworks so every feature leans on the platform directly.
   - each inbox entry is a conversation: the reply box under it sends a
     follow-up to the same agent with the earlier turns as context (Enter
     sends, ⌥↵ adds a line); the search bar still starts a new one
-  - `heycast://ask?text=…&agent=alias` does the same from scripts
+  - `heycast://ask?text=…&agent=alias` opens the panel with the question
+    prefilled; press Enter to send it
   - images: ⌘V pastes a screenshot from the clipboard (a chip under the
     search bar acknowledges it, ⌘V replaces, ✕ removes); only a pasted
     image is sent — one merely sitting on the clipboard is not. Requires a
@@ -127,8 +128,14 @@ pure Apple frameworks so every feature leans on the platform directly.
   "defaultAgent": "glm"
   ```
 
-  API keys live in config.json for now (Keychain storage and OAuth for
-  MCP servers are planned).
+  API keys are kept in the login Keychain, one item per provider
+  (`provider:<preset id>`) or, for custom agents, per server host
+  (`host:<host>`), shared by every agent that uses it. Settings → Assistant
+  → API keys lists them with Replace and Delete; keys are never removed
+  automatically. A plaintext `apiKey` added to config.json by hand (or a
+  per-agent key from older builds) moves to its provider's entry on the next
+  load. config.json is written with 0600 permissions. (OAuth for MCP
+  servers is planned.)
 
 **Platform-native plumbing**
 - Global hotkeys via Carbon `RegisterEventHotKey` — no permissions needed
@@ -160,6 +167,17 @@ alone can't build it; `make_app.sh` uses the selected Xcode or the first
 ```sh
 ./scripts/make_app.sh          # swift build -c release + assemble build/HeyCast.app
 open build/HeyCast.app         # LSUIElement: lives in the menu bar
+```
+
+The version comes from `git describe --tags` (`0.0.0+<sha>` until the first
+tag) and the build number from the commit count. Builds are signed ad hoc,
+which gives the app a new code identity each time, so macOS forgets its
+Accessibility/Calendar/AppleEvents grants and asks again for Keychain access.
+To keep them, sign with a stable identity from
+`security find-identity -v -p codesigning`:
+
+```sh
+SIGN_IDENTITY="Apple Development: …" ./scripts/make_app.sh
 ```
 
 Press `⌥Space` (or click the ⚡️ menu bar icon → Toggle View) to open the launcher.
@@ -210,11 +228,15 @@ feed also reads `tcCookiePath`, `tcAuthor`, `tcRootSpaceID`, `tcSpaces`
 
 ## URL scheme
 
-`heycast://show`, `heycast://toggle`, `heycast://quit`,
-`heycast://open?target=safari`, `heycast://page?name=emoji|clipboard|files|notes|tc`,
-`heycast://query?text=…` (so `heycast://query?text=%2Ftc` pops the feed open),
-`heycast://settings` plus debug helpers
-(`screenshot`, `capture` write window PNGs to `/tmp`).
+`heycast://show`, `heycast://toggle`, `heycast://page?name=emoji|clipboard|files|notes|tc`,
+`heycast://settings`, `heycast://query?text=…` (so `heycast://query?text=%2Ftc` pops the feed open).
+
+Any app or web page can open these URLs, so nothing acts without a keypress:
+`heycast://open?target=safari` and `heycast://ask?text=…&agent=alias` prefill
+the search bar and wait for Enter, and `heycast://uninstall?path=…` opens the
+confirmation page. Debug builds also accept UI automation commands (`enter`,
+`up`, `down`, `esc`, `pin`, `preview`, `paste-image`, `quit`, and `screenshot`/`capture`,
+which write window PNGs to the per-user temporary directory).
 
 ## Project layout
 

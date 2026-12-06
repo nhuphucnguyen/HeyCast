@@ -21,7 +21,7 @@ struct ThanhCongReaderView: View {
                             if !section.title.isEmpty {
                                 Text(section.title)
                                     .font(theme.font(.subheadlineEmphasized))
-                                    .foregroundStyle(theme.textColor.alpha(0.5))
+                                    .foregroundStyle(theme.secondaryText)
                                     .padding(.leading, 10)
                                     .padding(.top, 4)
                             }
@@ -49,7 +49,7 @@ struct ThanhCongReaderView: View {
             .frame(width: 340)
 
             Divider()
-                .overlay(theme.textColor.alpha(0.15))
+                .overlay(theme.separator)
 
             preview
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -78,7 +78,7 @@ struct ThanhCongReaderView: View {
                 if !item.subtitle.isEmpty {
                     Text(item.subtitle)
                         .font(theme.font(.callout))
-                        .foregroundStyle(theme.textColor.alpha(0.55))
+                        .foregroundStyle(theme.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -87,7 +87,7 @@ struct ThanhCongReaderView: View {
         } else {
             Text("Nothing selected")
                 .font(theme.font(.callout))
-                .foregroundStyle(theme.textColor.alpha(0.4))
+                .foregroundStyle(theme.secondaryText)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         }
     }
@@ -97,19 +97,19 @@ struct ThanhCongReaderView: View {
             HStack(spacing: 6) {
                 Image(systemName: post.symbol)
                     .font(.system(size: 11))
-                    .foregroundStyle(theme.textColor.alpha(0.55))
+                    .foregroundStyle(theme.secondaryText)
                 Text("\(post.author) · \(post.spaceName)")
                     .font(theme.font(.footnote))
-                    .foregroundStyle(theme.textColor.alpha(0.55))
+                    .foregroundStyle(theme.secondaryText)
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 Text(ThanhCongExtension.ago(post.createdAt))
                     .font(theme.font(.footnote))
-                    .foregroundStyle(theme.textColor.alpha(0.45))
+                    .foregroundStyle(theme.secondaryText)
                 // Reading happens here; the browser is an explicit click.
                 Button {
                     if let url = URL(string: post.url) {
-                        NSWorkspace.shared.open(url)
+                        LauncherModel.launchApp(at: url)
                     }
                 } label: {
                     HStack(spacing: 4) {
@@ -143,20 +143,20 @@ struct ThanhCongReaderView: View {
             if !ThanhCongExtension.statsLabel(post).isEmpty {
                 Text(ThanhCongExtension.statsLabel(post))
                     .font(theme.font(.footnote))
-                    .foregroundStyle(theme.textColor.alpha(0.5))
+                    .foregroundStyle(theme.secondaryText)
                     .padding(.horizontal, 16)
                     .padding(.top, 4)
             }
 
             Rectangle()
-                .fill(theme.textColor.alpha(0.12))
+                .fill(theme.separator)
                 .frame(height: 1)
                 .padding(.top, 10)
 
             if post.bodyHTML.isEmpty {
                 Text("(no text content — open the post to see it)")
                     .font(theme.font(.callout))
-                    .foregroundStyle(theme.textColor.alpha(0.45))
+                    .foregroundStyle(theme.secondaryText)
                     .italic()
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .padding(16)
@@ -172,14 +172,14 @@ struct ThanhCongReaderView: View {
             if !post.bodyComplete {
                 Text("Preview truncated — press ⌘O to read the full post on the web")
                     .font(theme.font(.footnote))
-                    .foregroundStyle(theme.textColor.alpha(0.45))
+                    .foregroundStyle(theme.secondaryText)
                     .italic()
                     .padding(.horizontal, 16)
                     .padding(.vertical, 4)
             }
 
             Divider()
-                .overlay(theme.textColor.alpha(0.12))
+                .overlay(theme.separator)
 
             HStack(spacing: 14) {
                 Text("⌘O Open in Browser")
@@ -188,7 +188,7 @@ struct ThanhCongReaderView: View {
                 Spacer(minLength: 0)
             }
             .font(theme.font(.footnote))
-            .foregroundStyle(theme.textColor.alpha(0.4))
+            .foregroundStyle(theme.secondaryText)
             .padding(.horizontal, 16)
             .padding(.vertical, 6)
         }

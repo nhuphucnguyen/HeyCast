@@ -40,7 +40,8 @@ protocol ResultProvider {
 
 @MainActor
 protocol ExtensionContext: AnyObject {
-    var config: Config { get }
+    /// The user's config without agent API keys.
+    var publicConfig: Config { get }
     // Frontmost before the launcher opened.
     var targetApplication: NSRunningApplication? { get }
     func hide()

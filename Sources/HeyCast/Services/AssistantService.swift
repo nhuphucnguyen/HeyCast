@@ -10,27 +10,30 @@ final class AssistantService {
 
     /// Called whenever a message row changed (response landed, failed, sent).
     var onUpdated: (() -> Void)?
+    /// Streamed text so far for a pending message (in-memory only).
+    var onPartial: ((Int64, String) -> Void)?
 
     private var inFlight: Set<Int64> = []
 
-    @discardableResult
-    /// `imageData` is the explicit attachment (⌘V paste,
-    /// decided by the caller).
-    func send(agent: AgentConfig, text: String, imageData: Data?) -> Int64? {
+    /// `imageData` is the explicit attachment (⌘V paste, decided by the
+    /// caller). `completion` gets the new row id once it is stored.
+    func send(agent: AgentConfig, text: String, imageData: Data?, completion: ((Int64) -> Void)? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        guard let id = store.insert(agent: agent.name, request: trimmed, imageData: imageData) else { return nil }
-        dispatch(agent: agent, id: id, text: trimmed, imageData: imageData)
-        onUpdated?()
-        return id
+        guard !trimmed.isEmpty else { return }
+        store.insert(agent: agent.name, request: trimmed, imageData: imageData) { [weak self] id in
+            guard let self, let id else { return }
+            self.dispatch(agent: agent, id: id, text: trimmed, imageData: imageData)
+            self.onUpdated?()
+            completion?(id)
+        }
     }
 
     func retry(message: AssistantMessage, agent: AgentConfig?) {
         // Prefer the current config for the alias, so a fixed URL/key applies.
         let resolved = agent ?? AgentConfig(name: message.agent, alias: "", type: "openai", baseURL: "")
         store.reset(id: message.id)
-        dispatch(agent: resolved, id: message.id, text: message.request, imageData: message.imageData,
-                 history: message.history)
+        dispatch(agent: resolved, id: message.id, text: message.request, imageData: nil,
+                 loadStoredImage: message.hasImage, history: message.history)
         onUpdated?()
     }
 
@@ -52,19 +55,27 @@ final class AssistantService {
         }
         let resolved = agent ?? AgentConfig(name: message.agent, alias: "", type: "openai", baseURL: "")
         store.appendTurn(id: message.id, history: history, request: trimmed)
-        dispatch(agent: resolved, id: message.id, text: trimmed, imageData: message.imageData, history: history)
+        dispatch(agent: resolved, id: message.id, text: trimmed, imageData: nil,
+                 loadStoredImage: message.hasImage, history: history)
         onUpdated?()
         return true
     }
 
-    private func dispatch(agent: AgentConfig, id: Int64, text: String, imageData: Data?,
-                          history: [AssistantTurn] = []) {
+    /// Text streamed so far for a message whose answer is still arriving.
+    func liveResponse(for id: Int64) -> String? {
+        streamBuffers[id]
+    }
+
+    private func dispatch(agent: AgentConfig, id: Int64, text: String, imageData providedImage: Data?,
+                          loadStoredImage: Bool = false, history: [AssistantTurn] = []) {
         inFlight.insert(id)
+        streamBuffers[id] = nil
         let stream: (String) -> Void = { [weak self] delta in
             self?.streamDelta(id: id, delta: delta)
         }
         Task { [weak self] in
             guard let self else { return }
+            let imageData = loadStoredImage ? await self.store.imageData(id: id) : providedImage
             // One inbox row = one conversation for session-aware providers;
             // the row id keeps retries and follow-ups in the same session.
             let sessionID = "heycast-\(id)"
@@ -72,66 +83,106 @@ final class AssistantService {
                 let response = try await Self.perform(agent: agent, history: history, question: text,
                                                       imageData: imageData, onDelta: stream, sessionID: sessionID)
                 self.store.updateResponse(id: id, response: response)
-                self.streamBuffers[id] = nil
                 NotificationService.shared.post(title: "\(agent.name) responded",
                                                 body: String(response.prefix(120)), messageID: id)
             } catch {
-                // Modality rejection (text-only model, image attached): retry
-                // without the image and answer anyway, with a clear note.
-                if imageData != nil, Self.isModalityError(error.localizedDescription) {
+                // An image the model can't take comes back as HTTP 400 (in
+                // whatever language the provider writes): answer text-only
+                // with a clear note instead of failing.
+                if imageData != nil, (error as? ProviderHTTPError)?.status == 400 {
                     self.store.reset(id: id)
+                    self.streamBuffers[id] = nil
                     do {
                         let response = try await Self.perform(agent: agent, history: history, question: text,
                                                               imageData: nil, onDelta: stream, sessionID: sessionID)
-                        let note = "Image not sent — \(agent.name) rejected it; answered text-only."
+                        let note = "Image not sent — \(agent.name) rejected the request with it; answered text-only."
                         self.store.updateResponse(id: id, response: response, note: note)
-                        self.streamBuffers[id] = nil
                         NotificationService.shared.post(title: "\(agent.name) responded (text only)",
                                                         body: String(response.prefix(120)), messageID: id)
                     } catch {
-                        self.store.updateError(id: id, error: error.localizedDescription)
-                        self.streamBuffers[id] = nil
-                        NotificationService.shared.post(title: "\(agent.name) failed",
-                                                        body: String(error.localizedDescription.prefix(120)),
-                                                        messageID: id)
+                        self.fail(id: id, agent: agent, error: error)
                     }
                 } else {
-                    self.store.updateError(id: id, error: error.localizedDescription)
-                    self.streamBuffers[id] = nil
-                    NotificationService.shared.post(title: "\(agent.name) failed",
-                                                    body: String(error.localizedDescription.prefix(120)),
-                                                    messageID: id)
+                    self.fail(id: id, agent: agent, error: error)
                 }
             }
+            self.streamBuffers[id] = nil
+            self.lastStreamRender[id] = nil
+            self.lastStreamPersist[id] = nil
             self.inFlight.remove(id)
             self.onUpdated?()
         }
     }
 
-    /// Providers word image-rejections differently; catch the common shapes.
-    static func isModalityError(_ message: String) -> Bool {
-        let m = message.lowercased()
-        guard m.contains("image") || m.contains("content.type") || m.contains("multimodal") else {
-            return false
+    private func fail(id: Int64, agent: AgentConfig, error: Error) {
+        let failure = Self.describe(error, agentName: agent.name)
+        store.updateError(id: id, error: failure.message, detail: failure.detail)
+        NotificationService.shared.post(title: "\(agent.name) failed",
+                                        body: String(failure.message.prefix(120)), messageID: id)
+    }
+
+    /// A short explanation for the inbox, plus the provider's raw text.
+    static func describe(_ error: Error, agentName: String) -> (message: String, detail: String?) {
+        if let http = error as? ProviderHTTPError {
+            let message: String
+            switch http.status {
+            case 400: message = "\(agentName) rejected the request."
+            case 401, 403: message = "\(agentName) rejected the API key. Check it in Settings → Assistant."
+            case 404: message = "\(agentName) couldn't find the endpoint or model. Check the base URL and model in Settings."
+            case 408, 504: message = "\(agentName) timed out."
+            case 413: message = "The request was too large for \(agentName)."
+            case 429: message = "\(agentName) is rate limiting requests or the quota is used up. Try again later."
+            case 500...599: message = "\(agentName) had a server error. Try again later."
+            default: message = "\(agentName) returned an error."
+            }
+            return (message, "HTTP \(http.status)\n\(http.providerMessage)")
         }
-        return m.contains("invalid") || m.contains("not support") || m.contains("unsupported")
-            || m.contains("reject") || (m.contains("only") && m.contains("text"))
+        if let urlError = error as? URLError {
+            let message: String
+            switch urlError.code {
+            case .timedOut: message = "\(agentName) didn't answer in time."
+            case .notConnectedToInternet, .networkConnectionLost: message = "You're offline."
+            case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed:
+                message = "Couldn't reach \(agentName). Check the base URL."
+            default: message = "Couldn't reach \(agentName)."
+            }
+            return (message, urlError.localizedDescription)
+        }
+        return ("\(agentName) returned an error.", error.localizedDescription)
+    }
+
+    /// Throws ProviderHTTPError for a non-2xx response, with its body.
+    private static func checkStatus(_ response: URLResponse, body: URLSession.AsyncBytes) async throws {
+        guard let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) else { return }
+        var data = Data()
+        for try await byte in body {
+            data.append(byte)
+            if data.count >= 64 * 1024 { break }
+        }
+        throw ProviderHTTPError(status: http.statusCode, body: data)
     }
 
     // MARK: - streaming
 
     private var streamBuffers: [Int64: String] = [:]
-    private var lastStreamFlush: [Int64: Date] = [:]
+    private var lastStreamRender: [Int64: Date] = [:]
+    private var lastStreamPersist: [Int64: Date] = [:]
 
-    /// Called for every streamed chunk. UI/store writes are throttled —
-    /// providers emit far faster than anyone needs to re-render.
+    /// Called for every streamed chunk. Only the in-memory message is
+    /// updated (throttled for rendering); the partial text is persisted about
+    /// once a second so a crash mid-answer keeps most of it, and the final
+    /// text is written when the answer completes.
     private func streamDelta(id: Int64, delta: String) {
         let now = Date()
         streamBuffers[id, default: ""] += delta
-        if let last = lastStreamFlush[id], now.timeIntervalSince(last) < 0.12 { return }
-        lastStreamFlush[id] = now
-        store.updatePartial(id: id, response: streamBuffers[id] ?? "")
-        onUpdated?()
+        let text = streamBuffers[id] ?? ""
+        if lastStreamPersist[id].map({ now.timeIntervalSince($0) >= 1 }) ?? true {
+            lastStreamPersist[id] = now
+            store.updatePartial(id: id, response: text)
+        }
+        if let last = lastStreamRender[id], now.timeIntervalSince(last) < 0.12 { return }
+        lastStreamRender[id] = now
+        onPartial?(id, text)
     }
 
     // MARK: - agents
@@ -212,7 +263,7 @@ final class AssistantService {
         request.httpMethod = "POST"
         request.timeoutInterval = 120
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if let key = agent.apiKey, !key.isEmpty {
+        if let key = agent.resolvedAPIKey {
             request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         }
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
@@ -246,7 +297,8 @@ final class AssistantService {
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (bytes, _) = try await URLSession.shared.bytes(for: request)
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        try await checkStatus(response, body: bytes)
         var full = ""
         var sawStream = false
         var rawBody = ""
@@ -299,7 +351,7 @@ final class AssistantService {
         request.httpMethod = "POST"
         request.timeoutInterval = 120
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if let key = agent.apiKey, !key.isEmpty {
+        if let key = agent.resolvedAPIKey {
             request.setValue(key, forHTTPHeaderField: "x-api-key")
         }
         request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
@@ -321,7 +373,8 @@ final class AssistantService {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (bytes, _) = try await URLSession.shared.bytes(for: request)
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        try await checkStatus(response, body: bytes)
         var full = ""
         var sawStream = false
         var rawBody = ""
@@ -375,7 +428,7 @@ final class AssistantService {
             request.timeoutInterval = 120
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
-            if let key = agent.apiKey, !key.isEmpty {
+            if let key = agent.resolvedAPIKey {
                 request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
             }
             request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
@@ -391,6 +444,9 @@ final class AssistantService {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
             let (data, response) = try await URLSession.shared.data(for: request)
+            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                throw ProviderHTTPError(status: http.statusCode, body: data)
+            }
             if let sid = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Mcp-Session-Id") {
                 sessionID = sid
             }
@@ -478,4 +534,24 @@ final class AssistantService {
         throw NSError(domain: "assistant", code: 5,
                       userInfo: [NSLocalizedDescriptionKey: "No JSON-RPC reply from agent"])
     }
+}
+
+/// A provider answered with a non-2xx HTTP status.
+struct ProviderHTTPError: LocalizedError {
+    let status: Int
+    let body: Data
+
+    /// The provider's own error text: `error.message`, `error` or `message`
+    /// from a JSON body, else the body as text.
+    var providerMessage: String {
+        if let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
+            if let error = json["error"] as? [String: Any], let message = error["message"] as? String { return message }
+            if let error = json["error"] as? String { return error }
+            if let message = json["message"] as? String { return message }
+        }
+        let text = String(decoding: body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? HTTPURLResponse.localizedString(forStatusCode: status) : text
+    }
+
+    var errorDescription: String? { "HTTP \(status): \(providerMessage)" }
 }

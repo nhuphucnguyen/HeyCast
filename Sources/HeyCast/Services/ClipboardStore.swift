@@ -71,53 +71,83 @@ final class ClipboardStore {
         return sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK
     }
 
-    /// Inserts an entry and returns the new row id (nil if the write failed).
-    @discardableResult
-    func insert(kind: ClipboardEntry.Kind, text: String?, imageData: Data?,
-                sourceBundleID: String? = nil, sourceName: String? = nil) -> Int64? {
-        var rowID: Int64?
-        queue.sync { [weak self] in
+    /// Records a capture off the main thread: a repeat of existing content
+    /// is promoted (Maccy-style dedup), anything else is inserted and the
+    /// history pruned to `keep`. Completes on main with the stored entry, or
+    /// nil if the write failed.
+    func record(kind: ClipboardEntry.Kind, text: String?, imageData: Data?,
+                sourceBundleID: String?, sourceName: String?, keep: Int,
+                completion: @escaping (ClipboardEntry?) -> Void) {
+        queue.async { [weak self] in
+            var entry: ClipboardEntry?
+            defer { DispatchQueue.main.async { completion(entry) } }
             guard let self, let db = self.db else { return }
-            var stmt: OpaquePointer?
-            let sql = """
-            INSERT INTO clipboard_entries (content_type, text_content, blob_content, created_at, size_bytes,
-                                           copies, source_bundle, source_name)
-            VALUES (?,?,?,?,?,1,?,?)
-            """
-            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
-            defer { sqlite3_finalize(stmt) }
-            let now = Int64(Date().timeIntervalSince1970 * 1000)
-            let size = imageData?.count ?? text?.utf8.count ?? 0
-            sqlite3_bind_text(stmt, 1, kind.rawValue, -1, SQLITE_TRANSIENT)
-            if let text {
-                sqlite3_bind_text(stmt, 2, text, -1, SQLITE_TRANSIENT)
-            } else {
-                sqlite3_bind_null(stmt, 2)
+            if let promoted = self.promoteRow(kind: kind, text: text, imageData: imageData, db: db) {
+                entry = promoted
+                return
             }
-            if let imageData {
-                _ = imageData.withUnsafeBytes { buf in
-                    // TRANSIENT: SQLite copies immediately; the buffer leaves
-                    // scope before sqlite3_step runs.
-                    sqlite3_bind_blob(stmt, 3, buf.baseAddress, Int32(buf.count), SQLITE_TRANSIENT)
-                }
-            } else {
-                sqlite3_bind_null(stmt, 3)
+            if let id = self.insertRow(kind: kind, text: text, imageData: imageData,
+                                       sourceBundleID: sourceBundleID, sourceName: sourceName, db: db) {
+                entry = Self.entry(id: id, db: db)
             }
-            sqlite3_bind_int64(stmt, 4, now)
-            sqlite3_bind_int64(stmt, 5, Int64(size))
-            if let sourceBundleID {
-                sqlite3_bind_text(stmt, 6, sourceBundleID, -1, SQLITE_TRANSIENT)
-            } else {
-                sqlite3_bind_null(stmt, 6)
+            self.pruneRows(keep: keep, db: db)
+        }
+    }
+
+    /// Promotes an existing entry with this content (selecting a row).
+    /// Completes on main with the updated entry, or nil if none matched.
+    func touchExisting(kind: ClipboardEntry.Kind, text: String?, imageData: Data?,
+                       completion: @escaping (ClipboardEntry?) -> Void) {
+        queue.async { [weak self] in
+            var entry: ClipboardEntry?
+            defer { DispatchQueue.main.async { completion(entry) } }
+            guard let self, let db = self.db else { return }
+            entry = self.promoteRow(kind: kind, text: text, imageData: imageData, db: db)
+        }
+    }
+
+    private func insertRow(kind: ClipboardEntry.Kind, text: String?, imageData: Data?,
+                           sourceBundleID: String?, sourceName: String?, db: OpaquePointer) -> Int64? {
+        var rowID: Int64?
+        var stmt: OpaquePointer?
+        let sql = """
+        INSERT INTO clipboard_entries (content_type, text_content, blob_content, created_at, size_bytes,
+                                       copies, source_bundle, source_name)
+        VALUES (?,?,?,?,?,1,?,?)
+        """
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let size = imageData?.count ?? text?.utf8.count ?? 0
+        sqlite3_bind_text(stmt, 1, kind.rawValue, -1, SQLITE_TRANSIENT)
+        if let text {
+            sqlite3_bind_text(stmt, 2, text, -1, SQLITE_TRANSIENT)
+        } else {
+            sqlite3_bind_null(stmt, 2)
+        }
+        if let imageData {
+            _ = imageData.withUnsafeBytes { buf in
+                // TRANSIENT: SQLite copies immediately; the buffer leaves
+                // scope before sqlite3_step runs.
+                sqlite3_bind_blob(stmt, 3, buf.baseAddress, Int32(buf.count), SQLITE_TRANSIENT)
             }
-            if let sourceName {
-                sqlite3_bind_text(stmt, 7, sourceName, -1, SQLITE_TRANSIENT)
-            } else {
-                sqlite3_bind_null(stmt, 7)
-            }
-            if sqlite3_step(stmt) == SQLITE_DONE {
-                rowID = sqlite3_last_insert_rowid(db)
-            }
+        } else {
+            sqlite3_bind_null(stmt, 3)
+        }
+        sqlite3_bind_int64(stmt, 4, now)
+        sqlite3_bind_int64(stmt, 5, Int64(size))
+        if let sourceBundleID {
+            sqlite3_bind_text(stmt, 6, sourceBundleID, -1, SQLITE_TRANSIENT)
+        } else {
+            sqlite3_bind_null(stmt, 6)
+        }
+        if let sourceName {
+            sqlite3_bind_text(stmt, 7, sourceName, -1, SQLITE_TRANSIENT)
+        } else {
+            sqlite3_bind_null(stmt, 7)
+        }
+        if sqlite3_step(stmt) == SQLITE_DONE {
+            rowID = sqlite3_last_insert_rowid(db)
         }
         return rowID
     }
@@ -126,111 +156,109 @@ final class ClipboardStore {
     /// promotes it instead of adding a row — refreshes created_at (so it
     /// sorts first again after a restart) and bumps its copy count. Returns
     /// the updated entry, or nil when the content is new.
-    func touchExisting(kind: ClipboardEntry.Kind, text: String?, imageData: Data?) -> ClipboardEntry? {
-        var promoted: ClipboardEntry?
-        queue.sync { [weak self] in
-            guard let self, let db = self.db else { return }
-            // `IS ?` is SQLite's null-safe equality, so rows with NULL text
-            // or blob columns still match correctly.
-            var stmt: OpaquePointer?
-            let find = """
-            SELECT id FROM clipboard_entries
-            WHERE content_type = ? AND text_content IS ? AND blob_content IS ?
-            ORDER BY created_at DESC LIMIT 1
-            """
-            guard sqlite3_prepare_v2(db, find, -1, &stmt, nil) == SQLITE_OK else { return }
-            sqlite3_bind_text(stmt, 1, kind.rawValue, -1, SQLITE_TRANSIENT)
-            if let text {
-                sqlite3_bind_text(stmt, 2, text, -1, SQLITE_TRANSIENT)
-            } else {
-                sqlite3_bind_null(stmt, 2)
-            }
-            if let imageData {
-                _ = imageData.withUnsafeBytes { buf in
-                    sqlite3_bind_blob(stmt, 3, buf.baseAddress, Int32(buf.count), SQLITE_TRANSIENT)
-                }
-            } else {
-                sqlite3_bind_null(stmt, 3)
-            }
-            var id: Int64?
-            if sqlite3_step(stmt) == SQLITE_ROW {
-                id = sqlite3_column_int64(stmt, 0)
-            }
-            sqlite3_finalize(stmt)
-            guard let id else { return }
-
-            var update: OpaquePointer?
-            let sql = "UPDATE clipboard_entries SET created_at = ?, copies = copies + 1 WHERE id = ?"
-            guard sqlite3_prepare_v2(db, sql, -1, &update, nil) == SQLITE_OK else { return }
-            defer { sqlite3_finalize(update) }
-            sqlite3_bind_int64(update, 1, Int64(Date().timeIntervalSince1970 * 1000))
-            sqlite3_bind_int64(update, 2, id)
-            guard sqlite3_step(update) == SQLITE_DONE else { return }
-            promoted = Self.entry(id: id, db: db)
+    private func promoteRow(kind: ClipboardEntry.Kind, text: String?, imageData: Data?,
+                            db: OpaquePointer) -> ClipboardEntry? {
+        // `IS ?` is SQLite's null-safe equality, so rows with NULL text
+        // or blob columns still match correctly.
+        var stmt: OpaquePointer?
+        let find = """
+        SELECT id FROM clipboard_entries
+        WHERE content_type = ? AND text_content IS ? AND blob_content IS ?
+        ORDER BY created_at DESC LIMIT 1
+        """
+        guard sqlite3_prepare_v2(db, find, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        sqlite3_bind_text(stmt, 1, kind.rawValue, -1, SQLITE_TRANSIENT)
+        if let text {
+            sqlite3_bind_text(stmt, 2, text, -1, SQLITE_TRANSIENT)
+        } else {
+            sqlite3_bind_null(stmt, 2)
         }
-        return promoted
+        if let imageData {
+            _ = imageData.withUnsafeBytes { buf in
+                sqlite3_bind_blob(stmt, 3, buf.baseAddress, Int32(buf.count), SQLITE_TRANSIENT)
+            }
+        } else {
+            sqlite3_bind_null(stmt, 3)
+        }
+        var id: Int64?
+        if sqlite3_step(stmt) == SQLITE_ROW {
+            id = sqlite3_column_int64(stmt, 0)
+        }
+        sqlite3_finalize(stmt)
+        guard let id else { return nil }
+
+        var update: OpaquePointer?
+        let sql = "UPDATE clipboard_entries SET created_at = ?, copies = copies + 1 WHERE id = ?"
+        guard sqlite3_prepare_v2(db, sql, -1, &update, nil) == SQLITE_OK else { return nil }
+        sqlite3_bind_int64(update, 1, Int64(Date().timeIntervalSince1970 * 1000))
+        sqlite3_bind_int64(update, 2, id)
+        guard sqlite3_step(update) == SQLITE_DONE else { sqlite3_finalize(update); return nil }
+        sqlite3_finalize(update)
+        return Self.entry(id: id, db: db)
     }
 
     /// Drops the oldest unpinned rows beyond `keep` (Maccy caps its history
     /// size the same way); pinned entries are exempt from the cap.
-    func prune(keep: Int = ClipboardStore.historyLimit) {
-        queue.sync { [weak self] in
-            guard let self, let db = self.db else { return }
-            var stmt: OpaquePointer?
-            let sql = """
-            DELETE FROM clipboard_entries WHERE is_pinned = 0 AND id NOT IN
-                (SELECT id FROM clipboard_entries WHERE is_pinned = 0 ORDER BY created_at DESC LIMIT ?)
-            """
-            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
-            defer { sqlite3_finalize(stmt) }
-            sqlite3_bind_int64(stmt, 1, Int64(keep))
-            _ = sqlite3_step(stmt)
+    private func pruneRows(keep: Int, db: OpaquePointer) {
+        var stmt: OpaquePointer?
+        let sql = """
+        DELETE FROM clipboard_entries WHERE is_pinned = 0 AND id NOT IN
+            (SELECT id FROM clipboard_entries WHERE is_pinned = 0 ORDER BY created_at DESC LIMIT ?)
+        """
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int64(stmt, 1, Int64(keep))
+        _ = sqlite3_step(stmt)
+    }
+
+    func load(limit: Int, completion: @escaping ([ClipboardEntry]) -> Void) {
+        queue.async { [weak self] in
+            let entries = self?.fetch(limit: limit) ?? []
+            DispatchQueue.main.async { completion(entries) }
         }
     }
 
-    func load(limit: Int) -> [ClipboardEntry] {
-        queue.sync { [weak self] in
-            guard let self, let db = self.db else { return [] }
-            var stmt: OpaquePointer?
-            let sql = """
-            SELECT id, content_type, text_content, blob_content, created_at, copies, source_bundle, source_name, is_pinned
-            FROM clipboard_entries ORDER BY is_pinned DESC, created_at DESC LIMIT ?
-            """
-            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
-            defer { sqlite3_finalize(stmt) }
-            sqlite3_bind_int64(stmt, 1, Int64(limit))
+    private func fetch(limit: Int) -> [ClipboardEntry] {
+        guard let db else { return [] }
+        var stmt: OpaquePointer?
+        let sql = """
+        SELECT id, content_type, text_content, blob_content, created_at, copies, source_bundle, source_name, is_pinned
+        FROM clipboard_entries ORDER BY is_pinned DESC, created_at DESC LIMIT ?
+        """
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int64(stmt, 1, Int64(limit))
 
-            var entries: [ClipboardEntry] = []
-            while sqlite3_step(stmt) == SQLITE_ROW {
-                let id = sqlite3_column_int64(stmt, 0)
-                let kindRaw = String(cString: sqlite3_column_text(stmt, 1))
-                let kind = ClipboardEntry.Kind(rawValue: kindRaw) ?? .text
-                let text: String? = sqlite3_column_text(stmt, 2).map { String(cString: $0) }
-                var imageData: Data? = nil
-                if let blob = sqlite3_column_blob(stmt, 3) {
-                    let count = Int(sqlite3_column_bytes(stmt, 3))
-                    imageData = Data(bytes: blob, count: count)
-                }
-                let created = Date(timeIntervalSince1970: Double(sqlite3_column_int64(stmt, 4)) / 1000)
-                let copies = Int(sqlite3_column_int64(stmt, 5))
-                let sourceBundle = sqlite3_column_text(stmt, 6).map { String(cString: $0) }
-                let sourceName = sqlite3_column_text(stmt, 7).map { String(cString: $0) }
-                let isPinned = sqlite3_column_int64(stmt, 8) != 0
-                if kind != .image && (text ?? "").isEmpty { continue }
-                if kind == .image && imageData == nil { continue }
-                entries.append(ClipboardEntry(id: id, kind: kind, text: text, imageData: imageData,
-                                              createdAt: created, copies: max(1, copies),
-                                              sourceBundleID: sourceBundle, sourceName: sourceName,
-                                              isPinned: isPinned))
+        var entries: [ClipboardEntry] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let id = sqlite3_column_int64(stmt, 0)
+            let kindRaw = String(cString: sqlite3_column_text(stmt, 1))
+            let kind = ClipboardEntry.Kind(rawValue: kindRaw) ?? .text
+            let text: String? = sqlite3_column_text(stmt, 2).map { String(cString: $0) }
+            var imageData: Data? = nil
+            if let blob = sqlite3_column_blob(stmt, 3) {
+                let count = Int(sqlite3_column_bytes(stmt, 3))
+                imageData = Data(bytes: blob, count: count)
             }
-            return entries
+            let created = Date(timeIntervalSince1970: Double(sqlite3_column_int64(stmt, 4)) / 1000)
+            let copies = Int(sqlite3_column_int64(stmt, 5))
+            let sourceBundle = sqlite3_column_text(stmt, 6).map { String(cString: $0) }
+            let sourceName = sqlite3_column_text(stmt, 7).map { String(cString: $0) }
+            let isPinned = sqlite3_column_int64(stmt, 8) != 0
+            if kind != .image && (text ?? "").isEmpty { continue }
+            if kind == .image && imageData == nil { continue }
+            entries.append(ClipboardEntry(id: id, kind: kind, text: text, imageData: imageData,
+                                          createdAt: created, copies: max(1, copies),
+                                          sourceBundleID: sourceBundle, sourceName: sourceName,
+                                          isPinned: isPinned))
         }
+        return entries
     }
 
     /// Pins or unpins an entry (Maccy's ⌘P). Pinned entries stay at the top
     /// of the list and are exempt from Clear and history-size pruning.
     func setPinned(id: Int64, isPinned: Bool) {
-        queue.sync { [weak self] in
+        queue.async { [weak self] in
             guard let self, let db = self.db else { return }
             var stmt: OpaquePointer?
             let sql = "UPDATE clipboard_entries SET is_pinned = ? WHERE id = ?"
@@ -244,7 +272,7 @@ final class ClipboardStore {
 
     /// Deletes unpinned entries; pinned ones survive (Maccy's Clear behavior).
     func deleteAll(keepingPinned: Bool = true) {
-        queue.sync { [weak self] in
+        queue.async { [weak self] in
             guard let self, let db = self.db else { return }
             let sql = keepingPinned ? "DELETE FROM clipboard_entries WHERE is_pinned = 0" : "DELETE FROM clipboard_entries"
             _ = sqlite3_exec(db, sql, nil, nil, nil)
@@ -252,7 +280,7 @@ final class ClipboardStore {
     }
 
     func delete(id: Int64) {
-        queue.sync { [weak self] in
+        queue.async { [weak self] in
             guard let self, let db = self.db else { return }
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, "DELETE FROM clipboard_entries WHERE id = ?", -1, &stmt, nil) == SQLITE_OK else { return }
@@ -263,7 +291,7 @@ final class ClipboardStore {
     }
 
     func deleteAll() {
-        queue.sync { [weak self] in
+        queue.async { [weak self] in
             guard let self, let db = self.db else { return }
             _ = sqlite3_exec(db, "DELETE FROM clipboard_entries", nil, nil, nil)
         }

@@ -41,7 +41,7 @@ enum WebExtension {
             let wordCount = query.split(separator: " ").count
             guard query.hasSuffix("?") || wordCount >= 3 else { return [] }
             let searchTerms = query.hasSuffix("?") ? String(query.dropLast()) : query
-            guard let url = searchURL(for: searchTerms, template: ctx.config.searchURL) else { return [] }
+            guard let url = searchURL(for: searchTerms, template: ctx.publicConfig.searchURL) else { return [] }
             return [ResultItem(id: "web-\(query)",
                                title: "Search for: \(searchTerms)",
                                subtitle: "Web Search",

@@ -86,7 +86,7 @@ final class ThanhCongExtension: HeyCastExtension, ExtensionPage {
         let phase = ResultPhase.claim
 
         func results(for query: String, ctx: ExtensionContext) -> [ResultItem] {
-            let prefix = ctx.config.tcPrefix.trimmingCharacters(in: .whitespaces).lowercased()
+            let prefix = ctx.publicConfig.tcPrefix.trimmingCharacters(in: .whitespaces).lowercased()
             guard !prefix.isEmpty else { return [] }
             let lowered = query.lowercased()
             guard lowered == prefix || lowered.hasPrefix(prefix + " ") else { return [] }
@@ -96,10 +96,10 @@ final class ThanhCongExtension: HeyCastExtension, ExtensionPage {
 
     fileprivate func claimResults(rawQuery: String, ctx: ExtensionContext) -> [ResultItem] {
         self.ctx = ctx
-        lastConfig = ctx.config
+        lastConfig = ctx.publicConfig
         ensureFresh(ctx: ctx)
 
-        let prefix = ctx.config.tcPrefix.trimmingCharacters(in: .whitespaces)
+        let prefix = ctx.publicConfig.tcPrefix.trimmingCharacters(in: .whitespaces)
         let filter = rawQuery.lowercased().hasPrefix((prefix + " ").lowercased())
             ? String(rawQuery.dropFirst(prefix.count + 1)).trimmingCharacters(in: .whitespacesAndNewlines)
             : ""
@@ -137,7 +137,7 @@ final class ThanhCongExtension: HeyCastExtension, ExtensionPage {
 
     func didAppear(ctx: ExtensionContext) {
         self.ctx = ctx
-        lastConfig = ctx.config
+        lastConfig = ctx.publicConfig
         query = ""
         markFeedEntry()
         ensureFresh(ctx: ctx)
@@ -150,7 +150,7 @@ final class ThanhCongExtension: HeyCastExtension, ExtensionPage {
 
     func queryChanged(_ query: String, ctx: ExtensionContext) {
         self.query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        lastConfig = ctx.config
+        lastConfig = ctx.publicConfig
         rebuild()
         // content is a plain value, not @Published — force the page to
         // re-read it, otherwise rows can keep showing the previous filter.
@@ -201,17 +201,17 @@ final class ThanhCongExtension: HeyCastExtension, ExtensionPage {
         if !force {
             if case .unauthorized = status { return }
             if case .failed = status { return }
-            if let feed, Date().timeIntervalSince(feed.fetchedAt) < refreshInterval(ctx.config) { return }
+            if let feed, Date().timeIntervalSince(feed.fetchedAt) < refreshInterval(ctx.publicConfig) { return }
         }
 
-        lastConfig = ctx.config
+        lastConfig = ctx.publicConfig
         status = .loading
         rebuild()  // page content flips to the refreshing state
 
-        let cookiePath = ctx.config.tcCookiePath
-        let rootSpaceID = ctx.config.tcRootSpaceID
-        let spaceIDs = ctx.config.tcSpaces
-        let author = ctx.config.tcAuthor
+        let cookiePath = ctx.publicConfig.tcCookiePath
+        let rootSpaceID = ctx.publicConfig.tcRootSpaceID
+        let spaceIDs = ctx.publicConfig.tcSpaces
+        let author = ctx.publicConfig.tcAuthor
         loadTask = Task { [weak self] in
             var fresh: MightyNetworksService.Feed?
             var failure: Error?

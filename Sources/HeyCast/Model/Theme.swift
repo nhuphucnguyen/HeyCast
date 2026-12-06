@@ -8,14 +8,30 @@ let liquidGlassSupported: Bool = {
     return false
 }()
 
-/// Colors and fonts derived from the user's theme config. Dark/light presets
-/// mirror RustCast's defaults; "system" follows the macOS interface style.
+/// Colors and fonts derived from the user's theme config.
+///
+/// Colors are semantic, appearance-aware system colors (labelColor,
+/// separatorColor, …) that resolve against the window's effective appearance
+/// and pick up Increase Contrast automatically. The theme mode itself is
+/// applied app-wide through `NSApp.appearance` (see `ThemeMode.appearance`),
+/// so the launcher panel and Settings always agree. Custom hex colors from the
+/// config override the semantic defaults.
 struct Theme {
     var textColor: Color
-    var backgroundColor: Color
-    var secondaryBackground: Color
+    var secondaryText: Color
+    /// Decorative glyphs and inactive affordances only — too faint for text.
+    var tertiaryText: Color
+    var placeholderText: Color
+    var separator: Color
+    /// Inset surfaces on the panel: search field, input boxes, cards.
+    var fill: Color
+    var hoverRow: Color
     var focusedRow: Color
-    var unfocusedRow: Color
+    /// The user's own chat bubbles.
+    var accentFill: Color
+    /// Scrim drawn over the glass/vibrancy material so text keeps its
+    /// contrast whatever is behind the panel.
+    var backgroundColor: Color
     var blur: Bool
     /// Liquid Glass panel background requested by config — only effective
     /// when `usesGlass` says the OS supports it.
@@ -31,52 +47,77 @@ struct Theme {
     /// Glass is actually rendered: configured on AND the OS has the API.
     var usesGlass: Bool { liquidGlass && liquidGlassSupported }
 
-    static let dark = Theme(
-        textColor: Color(srgbRed: 0.95, green: 0.95, blue: 0.96, alpha: 1),
-        backgroundColor: Color(srgbRed: 0.10, green: 0.10, blue: 0.12, alpha: 0.92),
-        secondaryBackground: Color(srgbRed: 0.16, green: 0.16, blue: 0.19, alpha: 1),
-        focusedRow: Color(srgbRed: 0.30, green: 0.30, blue: 0.34, alpha: 0.9),
-        unfocusedRow: Color(srgbRed: 0.16, green: 0.16, blue: 0.19, alpha: 0.6),
-        blur: true, showIcons: true, showScrollBar: false, fontName: nil, isDark: true
-    )
-
-    /// Bright frosted panel, near-black text, mid-gray selection highlight
-    /// (contrast guaranteed by the background overlay in LauncherView,
-    /// regardless of what's behind the panel).
-    static let light = Theme(
-        textColor: Color(srgbRed: 0.10, green: 0.10, blue: 0.12, alpha: 1),
-        backgroundColor: Color(srgbRed: 0.955, green: 0.955, blue: 0.97, alpha: 0.80),
-        secondaryBackground: Color(srgbRed: 1, green: 1, blue: 1, alpha: 0.60),
-        focusedRow: Color(srgbRed: 0.76, green: 0.76, blue: 0.78, alpha: 0.95),
-        unfocusedRow: Color(srgbRed: 0.85, green: 0.85, blue: 0.88, alpha: 0.30),
+    static let standard = Theme(
+        textColor: Color(nsColor: .labelColor),
+        // secondaryLabelColor (50%) and placeholderTextColor (25%) fall
+        // below 4.5:1 on the translucent panel; these keep the same
+        // label-color hierarchy at alphas that hold 4.5:1 (3:1 for the
+        // tertiary glyphs) over the scrim.
+        secondaryText: Color(nsColor: .adaptive(light: .labelColor, 0.64, dark: .labelColor, 0.66, contrastBoost: 0.15)),
+        tertiaryText: Color(nsColor: .adaptive(light: .labelColor, 0.45, dark: .labelColor, 0.46, contrastBoost: 0.2)),
+        placeholderText: Color(nsColor: .adaptive(light: .labelColor, 0.6, dark: .labelColor, 0.66, contrastBoost: 0.15)),
+        separator: Color(nsColor: .separatorColor),
+        fill: Color(nsColor: .adaptive(light: .black, 0.05, dark: .white, 0.07, contrastBoost: 0.08)),
+        hoverRow: Color(nsColor: .adaptive(light: .black, 0.05, dark: .white, 0.07, contrastBoost: 0.06)),
+        focusedRow: Color(nsColor: .adaptive(light: .black, 0.13, dark: .white, 0.18, contrastBoost: 0.10)),
+        accentFill: Color(nsColor: .adaptive(light: .controlAccentColor, 0.16, dark: .controlAccentColor, 0.32, contrastBoost: 0.1)),
+        backgroundColor: .clear,
         blur: true, showIcons: true, showScrollBar: false, fontName: nil, isDark: false
     )
 
     static func resolve(config: Config, systemDark: Bool) -> Theme {
-        var base: Theme
+        var base = Theme.standard
         switch config.theme.mode {
-        case .dark: base = .dark
-        case .light: base = .light
-        case .system: base = systemDark ? .dark : .light
+        case .dark: base.isDark = true
+        case .light: base.isDark = false
+        case .system: base.isDark = systemDark
         }
         base.blur = config.theme.blur
         base.liquidGlass = config.theme.liquidGlass
-        base.customBackgroundHex = nil
         base.showIcons = config.theme.showIcons
         base.showScrollBar = config.theme.showScrollBar
         base.fontName = config.theme.fontName
+        // Glass and vibrancy both let the desktop through; a window-background
+        // scrim keeps the panel from going washed-out grey (dark glass over
+        // a light desktop) and holds text contrast.
+        base.backgroundColor = scrim(glass: base.usesGlass)
         if let hex = config.theme.backgroundColor, let nsColor = NSColor(hex: hex) {
             base.customBackgroundHex = hex
-            let color = Color(nsColor: nsColor.withAlphaComponent(0.94))
-            base.backgroundColor = color
-            base.secondaryBackground = nsColor.lighten(0.12).swiftColor
+            base.backgroundColor = Color(nsColor: nsColor.withAlphaComponent(0.94))
+            base.fill = nsColor.lighten(0.12).swiftColor.alpha(0.7)
             base.focusedRow = nsColor.lighten(0.22).swiftColor.alpha(0.9)
-            base.unfocusedRow = nsColor.lighten(0.10).swiftColor.alpha(0.6)
+            base.hoverRow = nsColor.lighten(0.10).swiftColor.alpha(0.6)
         }
         if let hex = config.theme.textColor, let nsColor = NSColor(hex: hex) {
             base.textColor = Color(nsColor: nsColor)
+            base.secondaryText = Color(nsColor: nsColor.withAlphaComponent(0.7))
+            base.placeholderText = Color(nsColor: nsColor.withAlphaComponent(0.6))
+            base.tertiaryText = Color(nsColor: nsColor.withAlphaComponent(0.4))
+            base.separator = Color(nsColor: nsColor.withAlphaComponent(0.18))
         }
         return base
+    }
+
+    static func scrim(glass: Bool) -> Color {
+        Color(nsColor: glass
+            ? .adaptive(light: .windowBackgroundColor, 0.35, dark: .windowBackgroundColor, 0.86, contrastBoost: 0.12)
+            : .adaptive(light: .windowBackgroundColor, 0.75, dark: .windowBackgroundColor, 0.75, contrastBoost: 0.2))
+    }
+
+    /// The fixed appearance matching `isDark`, for resolving dynamic colors
+    /// outside a view hierarchy (e.g. CSS for web content).
+    var nsAppearance: NSAppearance {
+        NSAppearance(named: isDark ? .darkAqua : .aqua)!
+    }
+
+    /// Resolves a (possibly dynamic) color to concrete components for this
+    /// theme's appearance.
+    func resolved(_ color: Color) -> NSColor {
+        var result = NSColor(color)
+        nsAppearance.performAsCurrentDrawingAppearance {
+            result = (NSColor(color).usingColorSpace(.sRGB) ?? NSColor(color))
+        }
+        return result
     }
 
     func uiFont(size: CGFloat) -> NSFont {
@@ -97,7 +138,39 @@ extension Color {
     }
 }
 
+extension ThemeMode {
+    /// What NSApp.appearance should be: nil lets every window follow macOS.
+    var appearance: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
 extension NSColor {
+    /// A dynamic color from a light and a dark base with alphas; under
+    /// Increase Contrast the alpha grows by `contrastBoost`.
+    static func adaptive(light: NSColor, _ lightAlpha: CGFloat, dark: NSColor, _ darkAlpha: CGFloat,
+                         contrastBoost: CGFloat = 0) -> NSColor {
+        NSColor(name: nil) { appearance in
+            let match = appearance.bestMatch(from: [.aqua, .darkAqua,
+                                                    .accessibilityHighContrastAqua,
+                                                    .accessibilityHighContrastDarkAqua])
+            let isDark = match == .darkAqua || match == .accessibilityHighContrastDarkAqua
+            let highContrast = match == .accessibilityHighContrastAqua || match == .accessibilityHighContrastDarkAqua
+            var base = isDark ? dark : light
+            // Bases may be dynamic themselves (windowBackgroundColor):
+            // resolve them for the appearance being asked about.
+            appearance.performAsCurrentDrawingAppearance {
+                base = base.usingColorSpace(.sRGB) ?? base
+            }
+            let alpha = (isDark ? darkAlpha : lightAlpha) + (highContrast ? contrastBoost : 0)
+            return base.withAlphaComponent(min(1, alpha))
+        }
+    }
+
     convenience init?(hex: String) {
         var s = hex.trimmingCharacters(in: .whitespaces)
         if s.hasPrefix("#") { s.removeFirst() }

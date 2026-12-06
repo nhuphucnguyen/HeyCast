@@ -6,6 +6,7 @@ import AppKit
 struct LauncherView: View {
     @ObservedObject var model: LauncherModel
     @FocusState private var searchFocused: Bool
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         VStack(spacing: 0) {
@@ -30,14 +31,13 @@ struct LauncherView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            // Guarantees readable text over the vibrancy material, whatever
-            // window is behind the panel. Dark mode keeps its previous
-            // vibrancy-only look (its palette already carries the tint), and
-            // Liquid Glass manages its own legibility — no overlay.
-            if !model.theme.isDark && !model.theme.usesGlass {
-                RoundedRectangle(cornerRadius: 16)
-                    .fill(model.theme.backgroundColor)
-            }
+            // Scrim over the glass/vibrancy material so text keeps its
+            // contrast whatever is behind the panel; fully opaque when
+            // Reduce Transparency is on.
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(reduceTransparency && model.theme.customBackgroundHex == nil
+                      ? Color(nsColor: .windowBackgroundColor)
+                      : model.theme.backgroundColor)
         }
         .environment(\.heycastTheme, model.theme)
         .onReceive(model.$panelIsVisible) { visible in
@@ -57,13 +57,13 @@ struct LauncherView: View {
             }
             Text("Image attached — sent with your question")
                 .font(model.theme.font(.subheadline))
-                .foregroundStyle(model.theme.textColor.alpha(0.6))
+                .foregroundStyle(model.theme.secondaryText)
             Spacer(minLength: 0)
             Button {
                 model.clearPendingImage()
             } label: {
                 Image(systemName: "xmark.circle.fill")
-                    .foregroundStyle(model.theme.textColor.alpha(0.4))
+                    .foregroundStyle(model.theme.tertiaryText)
             }
             .buttonStyle(.plain)
             .help("Remove attached image")
@@ -72,7 +72,7 @@ struct LauncherView: View {
         .padding(.vertical, 6)
         .background(
             RoundedRectangle(cornerRadius: 8)
-                .fill(.ultraThinMaterial)
+                .fill(model.theme.fill)
         )
     }
 
@@ -88,9 +88,23 @@ struct LauncherView: View {
     private var searchField: some View {
         HStack(spacing: 8) {
             Image(systemName: pageIcon)
-                .foregroundStyle(model.theme.textColor.alpha(0.5))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(model.theme.secondaryText)
                 .font(.system(size: 15))
-            TextField(model.searchPlaceholder, text: $model.query)
+            // Drawn placeholder: the plain NSTextField one is ≈25% label (and
+            // ignores a prompt color), unreadable on glass.
+            TextField("", text: $model.query)
+                .accessibilityLabel(model.searchPlaceholder)
+                .overlay(alignment: .leading) {
+                    if model.query.isEmpty {
+                        Text(model.searchPlaceholder)
+                            .font(Font(model.theme.uiFont(size: 19)))
+                            .foregroundStyle(model.theme.placeholderText)
+                            .lineLimit(1)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
                 .focused($searchFocused)
                 .textFieldStyle(.plain)
                 .font(Font(model.theme.uiFont(size: 19)))
@@ -101,16 +115,17 @@ struct LauncherView: View {
                     model.query = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(model.theme.textColor.alpha(0.35))
+                        .foregroundStyle(model.theme.tertiaryText)
                 }
                 .buttonStyle(.plain)
+                .help("Clear search")
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 9)
         .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(model.theme.secondaryBackground.alpha(0.7))
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(model.theme.fill)
         )
     }
 
@@ -166,6 +181,7 @@ struct LauncherView: View {
                     }
                 }
                 .padding(.horizontal, 10)
+                .padding(.bottom, LauncherModel.listBottomInset)
             }
             .onChange(of: model.selectedIndex) { _ in
                 guard model.results.indices.contains(model.selectedIndex) else { return }
@@ -181,19 +197,22 @@ struct LauncherView: View {
         HStack {
             Text(model.footerText)
                 .font(model.theme.font(.callout))
-                .foregroundStyle(model.theme.textColor.alpha(0.6))
+                .foregroundStyle(model.theme.secondaryText)
             Spacer()
             if model.selectedItem?.hasActions == true {
                 Text("Actions ⌘K")
                     .font(model.theme.font(.callout))
-                    .foregroundStyle(model.theme.textColor.alpha(0.45))
+                    .foregroundStyle(model.theme.secondaryText)
                     .padding(.trailing, 8)
             }
             Text(pageLabel)
                 .font(model.theme.font(.callout))
-                .foregroundStyle(model.theme.textColor.alpha(0.6))
+                .foregroundStyle(model.theme.secondaryText)
         }
         .padding(.vertical, 3)
+        .overlay(alignment: .top) {
+            Rectangle().fill(model.theme.separator).frame(height: 1).offset(y: -2)
+        }
     }
 
     private var pageLabel: String {
@@ -214,6 +233,8 @@ struct ResultRow: View {
     let item: ResultItem
     let index: Int
 
+    @State private var hovering = false
+
     private var isSelected: Bool { model.selectedIndex == index }
 
     var body: some View {
@@ -227,17 +248,15 @@ struct ResultRow: View {
             Spacer(minLength: 8)
             Text(item.subtitle)
                 .font(model.theme.font(.callout))
-                .foregroundStyle(model.theme.textColor.alpha(0.5))
+                .foregroundStyle(model.theme.secondaryText)
                 .lineLimit(1)
             favoriteButton
         }
         .padding(.horizontal, 10)
         .frame(height: LauncherModel.rowHeight - 2)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(isSelected ? model.theme.focusedRow : model.theme.unfocusedRow.alpha(0.001))
-        )
+        .background(RowHighlight(theme: model.theme, selected: isSelected, hovering: hovering))
         .contentShape(RoundedRectangle(cornerRadius: 8))
+        .onHover { hovering = $0 }
         .onTapGesture {
             model.selectedIndex = index
             model.openResult(item)
@@ -259,7 +278,8 @@ struct ResultRow: View {
         case .symbol(let name):
             Image(systemName: name)
                 .font(.system(size: 15))
-                .foregroundStyle(model.theme.textColor.alpha(0.85))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(model.theme.textColor)
                 .frame(width: 26, height: 26)
         case .emoji(let text):
             Text(text)
@@ -278,7 +298,7 @@ struct ResultRow: View {
                 } label: {
                     Text("♥")
                         .font(.system(size: 14))
-                        .foregroundStyle(model.theme.textColor.alpha(item.favorite ? 1.0 : 0.18))
+                        .foregroundStyle(item.favorite ? model.theme.textColor : model.theme.tertiaryText)
                 }
                 .buttonStyle(.plain)
                 .highPriorityGesture(TapGesture().onEnded {
@@ -322,13 +342,14 @@ struct RightClickCatcher: NSViewRepresentable {
 
 struct ActionPanelView: View {
     @ObservedObject var model: LauncherModel
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let submenu = model.actionPanelSubmenu {
                 Text(submenu.title)
                     .font(model.theme.font(.subheadlineEmphasized))
-                    .foregroundStyle(model.theme.textColor.alpha(0.5))
+                    .foregroundStyle(model.theme.secondaryText)
                     .padding(.horizontal, 8)
                     .padding(.bottom, 4)
             }
@@ -346,22 +367,24 @@ struct ActionPanelView: View {
         .frame(width: 280)
         .background(
             RoundedRectangle(cornerRadius: 10)
-                .fill(.regularMaterial)
-                .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
+                .fill(reduceTransparency ? AnyShapeStyle(Color(nsColor: .windowBackgroundColor))
+                                         : AnyShapeStyle(.regularMaterial))
+                .shadow(color: Color(nsColor: .shadowColor).opacity(0.25), radius: 12, y: 4)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(model.theme.textColor.alpha(0.12))
+                .strokeBorder(model.theme.separator)
         )
     }
 
     private func row(_ action: ItemAction, isPrimary: Bool, selected: Bool) -> some View {
-        let tint = action.style == .destructive ? Color.red : model.theme.textColor
+        let tint = action.style == .destructive ? Color(nsColor: .systemRed) : model.theme.textColor
         return HStack(spacing: 8) {
             Image(systemName: action.symbolName ?? "circle")
                 .font(.system(size: 12))
+                .symbolRenderingMode(.hierarchical)
                 .frame(width: 18)
-                .foregroundStyle(tint.alpha(0.85))
+                .foregroundStyle(tint)
             Text(action.title)
                 .font(model.theme.font(.body))
                 .foregroundStyle(tint)
@@ -370,15 +393,15 @@ struct ActionPanelView: View {
             if !action.children.isEmpty {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(model.theme.textColor.alpha(0.45))
+                    .foregroundStyle(model.theme.secondaryText)
             } else if let shortcut = action.shortcut {
                 Text(shortcut.displayString)
                     .font(model.theme.font(.subheadline))
-                    .foregroundStyle(model.theme.textColor.alpha(0.45))
+                    .foregroundStyle(model.theme.secondaryText)
             } else if isPrimary {
                 Text("↵")
                     .font(model.theme.font(.subheadline))
-                    .foregroundStyle(model.theme.textColor.alpha(0.45))
+                    .foregroundStyle(model.theme.secondaryText)
             }
         }
         .padding(.horizontal, 8)
@@ -390,10 +413,30 @@ struct ActionPanelView: View {
     }
 }
 
+/// Selection / hover background shared by the list rows. Under Increase
+/// Contrast the selected row also gets an outline.
+struct RowHighlight: View {
+    let theme: Theme
+    let selected: Bool
+    var hovering = false
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        shape
+            .fill(selected ? theme.focusedRow : hovering ? theme.hoverRow : Color.clear)
+            .overlay {
+                if selected && contrast == .increased {
+                    shape.strokeBorder(theme.textColor.opacity(0.6), lineWidth: 1)
+                }
+            }
+    }
+}
+
 // MARK: - theme environment
 
 private struct ThemeKey: EnvironmentKey {
-    static let defaultValue = Theme.dark
+    static let defaultValue = Theme.standard
 }
 
 extension EnvironmentValues {

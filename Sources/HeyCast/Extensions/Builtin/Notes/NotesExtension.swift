@@ -43,7 +43,7 @@ final class NotesExtension: HeyCastExtension, ExtensionPage {
         let phase = ResultPhase.claim
 
         func results(for query: String, ctx: ExtensionContext) -> [ResultItem] {
-            guard let parsed = NoteCapture.parse(query, config: ctx.config) else { return [] }
+            guard let parsed = NoteCapture.parse(query, config: ctx.publicConfig) else { return [] }
             return [owner.captureRow(parsed, source: "main")]
         }
     }
@@ -225,7 +225,7 @@ final class NotesExtension: HeyCastExtension, ExtensionPage {
     private func searchSections() -> [ItemSection] {
         let results = store.search(query).map { row(for: $0, section: "results") }
         let capture: [ResultItem]
-        if let parsed = ctx.flatMap({ NoteCapture.parse(query, config: $0.config) }) {
+        if let parsed = ctx.flatMap({ NoteCapture.parse(query, config: $0.publicConfig) }) {
             capture = [captureRow(parsed, source: "page")]
         } else {
             capture = [NoteItem.Kind.inbox, .word, .note].map {
@@ -253,7 +253,7 @@ final class NotesExtension: HeyCastExtension, ExtensionPage {
     }
 
     private func emptyHint() -> ResultItem {
-        let config = ctx?.config ?? Config()
+        let config = ctx?.publicConfig ?? Config()
         return ResultItem(id: "notes-empty", title: "Nothing captured yet",
                           subtitle: "From the main search: \"\(config.notesInboxPrefix)thought\" · \"\(config.notesWordPrefix)word\" · \"\(config.notesNotePrefix)title\"",
                           icon: .symbol("lightbulb"), action: .display)
