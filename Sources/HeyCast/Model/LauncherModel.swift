@@ -44,6 +44,7 @@ final class LauncherModel: ObservableObject {
     @Published var actionPanelOpen = false
     @Published var actionPanelIndex = 0
     @Published var actionPanelSubmenu: ItemAction?
+    @Published var actionPanelSource: ActionPanelSource = .item
 
     // MARK: config & stores
     var config: Config {
@@ -1371,10 +1372,9 @@ final class LauncherModel: ObservableObject {
         // The ⌘K panel overlays the list.
         let listHeight = max(CGFloat(rowCount) * Self.rowHeight, actionPanelHeight)
         let height = Self.chromePadding + Self.searchHeaderHeight
-            + listHeight
-            + (rowCount > 0 ? Self.footerHeight + Self.listBottomInset : 0)
+            + listHeight + Self.listBottomInset + Self.footerHeight
             + Self.chromePadding / 2
-        return NSSize(width: Self.windowWidth, height: max(96, height))
+        return NSSize(width: Self.windowWidth, height: height)
     }
 
     /// Pop-out width clamped so the widened panel still fits the screen with

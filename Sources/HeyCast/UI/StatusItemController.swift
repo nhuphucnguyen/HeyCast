@@ -1,8 +1,9 @@
 import AppKit
 
-/// Menu bar (tray) status item, mirroring RustCast's tray menu.
+/// Menu bar (tray) status item. Its commands are the launcher's app menu
+/// (`LauncherModel.appMenuSections`), rebuilt each time the menu opens.
 @MainActor
-final class StatusItemController {
+final class StatusItemController: NSObject, NSMenuDelegate {
     private var statusItem: NSStatusItem?
     private weak var model: LauncherModel?
 
@@ -11,7 +12,9 @@ final class StatusItemController {
         guard model.config.showTrayIcon else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = BrandGlyph.menuBarImage()
-        item.menu = buildMenu()
+        let menu = NSMenu()
+        menu.delegate = self
+        item.menu = menu
         statusItem = item
     }
 
@@ -21,8 +24,6 @@ final class StatusItemController {
         } else if !model.config.showTrayIcon, let item = statusItem {
             NSStatusBar.system.removeStatusItem(item)
             statusItem = nil
-        } else {
-            statusItem?.menu = buildMenu()
         }
     }
 
@@ -32,8 +33,9 @@ final class StatusItemController {
         statusItem?.button?.title = unread > 0 ? " •" : ""
     }
 
-    private func buildMenu() -> NSMenu {
-        let menu = NSMenu()
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        guard let model else { return }
         let version = NSMenuItem(title: "HeyCast v\(LauncherModel.appVersion)", action: nil, keyEquivalent: "")
         version.isEnabled = false
         menu.addItem(version)
@@ -43,81 +45,36 @@ final class StatusItemController {
         toggle.target = self
         menu.addItem(toggle)
 
-        let settings = NSMenuItem(title: "Open Preferences", action: #selector(openSettings), keyEquivalent: ",")
-        settings.keyEquivalentModifierMask = [.command]
-        settings.target = self
-        menu.addItem(settings)
-
-        let refresh = NSMenuItem(title: "Refresh", action: #selector(refreshConfig), keyEquivalent: "")
-        refresh.target = self
-        menu.addItem(refresh)
-
-        // Maccy's "ignore events": pause capture without hiding old history.
-        if model?.config.clipboardHistoryEnabled == true {
-            let paused = model?.config.clipboardCapturePaused ?? false
-            let pause = NSMenuItem(title: paused ? "Resume Clipboard History" : "Pause Clipboard History",
-                                   action: #selector(toggleClipboardPause), keyEquivalent: "")
-            pause.target = self
-            menu.addItem(pause)
+        for (index, section) in model.appMenuSections.enumerated() {
+            if index > 0 { menu.addItem(.separator()) }
+            for action in section { menu.addItem(menuItem(for: action)) }
         }
+    }
 
-        if let model, !model.config.modes.isEmpty {
-            let modesMenu = NSMenu()
-            for name in model.config.modes.keys.sorted() {
-                let item = NSMenuItem(title: name.capitalized + " Mode", action: #selector(switchMode(_:)), keyEquivalent: "")
-                item.representedObject = name
-                item.target = self
-                modesMenu.addItem(item)
-            }
-            let modes = NSMenuItem(title: "Modes", action: nil, keyEquivalent: "")
-            modes.submenu = modesMenu
-            menu.addItem(modes)
+    private func menuItem(for action: ItemAction) -> NSMenuItem {
+        let item = NSMenuItem(title: action.title, action: nil, keyEquivalent: action.shortcut?.key ?? "")
+        item.keyEquivalentModifierMask = action.shortcut?.modifiers ?? []
+        if !action.children.isEmpty {
+            let submenu = NSMenu()
+            action.children.forEach { submenu.addItem(menuItem(for: $0)) }
+            item.submenu = submenu
+        } else {
+            item.action = #selector(performAction(_:))
+            item.target = self
+            item.representedObject = ActionBox(action)
         }
-
-        menu.addItem(.separator())
-
-        let about = NSMenuItem(title: "About HeyCast", action: #selector(showAbout), keyEquivalent: "")
-        about.target = self
-        menu.addItem(about)
-
-        let github = NSMenuItem(title: "HeyCast on GitHub", action: #selector(openGitHub), keyEquivalent: "")
-        github.target = self
-        menu.addItem(github)
-
-        menu.addItem(.separator())
-
-        let quit = NSMenuItem(title: "Quit HeyCast", action: #selector(quit), keyEquivalent: "q")
-        quit.keyEquivalentModifierMask = [.command]
-        quit.target = self
-        menu.addItem(quit)
-        return menu
+        return item
     }
 
     @objc private func toggleView() { model?.toggle() }
-    @objc private func openSettings() { AppDelegate.shared?.showSettings() }
-    @objc private func refreshConfig() { model?.reloadConfig(force: true) }
-    @objc private func toggleClipboardPause() {
-        guard let model else { return }
-        model.config.clipboardCapturePaused.toggle()
-        model.config.save()
-        statusItem?.menu = buildMenu()
+
+    @objc private func performAction(_ sender: NSMenuItem) {
+        guard let model, let box = sender.representedObject as? ActionBox else { return }
+        model.perform(box.action, on: LauncherModel.appMenuItem)
     }
-    @objc private func switchMode(_ sender: NSMenuItem) {
-        guard let model, let name = sender.representedObject as? String,
-              let command = model.config.modes[name] else { return }
-        ShellRunner.run(command)
-    }
-    @objc private func showAbout() {
-        NSApplication.shared.orderFrontStandardAboutPanel(options: [
-            .applicationName: "HeyCast",
-            .applicationVersion: LauncherModel.appVersion,
-        ])
-    }
-    @objc private func openGitHub() {
-        LauncherModel.launchApp(at: URL(string: "https://github.com/nhuphucnguyen/HeyCast")!)
-    }
-    @objc private func quit() {
-        model?.saveRankingNow()
-        NSApplication.shared.terminate(nil)
+
+    private final class ActionBox {
+        let action: ItemAction
+        init(_ action: ItemAction) { self.action = action }
     }
 }

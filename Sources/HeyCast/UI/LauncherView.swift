@@ -23,11 +23,9 @@ struct LauncherView: View {
             content
                 .padding(.top, 6)
 
-            if showFooter {
-                footer
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 8)
-            }
+            footer
+                .padding(.horizontal, 10)
+                .padding(.bottom, 8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
@@ -74,15 +72,6 @@ struct LauncherView: View {
             RoundedRectangle(cornerRadius: 8)
                 .fill(model.theme.fill)
         )
-    }
-
-    private var showFooter: Bool {
-        switch model.page {
-        case .main, .extension: return true
-        case .clipboard: return true
-        case .assistant: return true
-        case .uninstall: return true
-        }
     }
 
     private var searchField: some View {
@@ -141,10 +130,10 @@ struct LauncherView: View {
 
     private var content: some View {
         pageContent
-            .overlay(alignment: .bottomTrailing) {
+            .overlay(alignment: model.actionPanelSource == .appMenu ? .bottomLeading : .bottomTrailing) {
                 if model.actionPanelOpen {
                     ActionPanelView(model: model)
-                        .padding(.trailing, 14)
+                        .padding(.horizontal, 10)
                         .padding(.bottom, 4)
                 }
             }
@@ -194,24 +183,32 @@ struct LauncherView: View {
     }
 
     private var footer: some View {
-        HStack {
+        HStack(spacing: 8) {
+            AppMenuButton(model: model)
             Text(model.footerText)
                 .font(model.theme.font(.callout))
                 .foregroundStyle(model.theme.secondaryText)
-            Spacer()
-            if model.selectedItem?.hasActions == true {
-                Text("Actions ⌘K")
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            if model.supportsItemActions, let item = model.selectedItem, item.hasActions,
+               let primary = item.actions.first {
+                FooterActionButton(theme: model.theme, title: primary.title, keys: ["↵"]) {
+                    model.openResult(item)
+                }
+                FooterActionButton(theme: model.theme, title: "Actions", keys: ["⌘", "K"]) {
+                    model.toggleActionPanel()
+                }
+            } else {
+                Text(pageLabel)
                     .font(model.theme.font(.callout))
                     .foregroundStyle(model.theme.secondaryText)
-                    .padding(.trailing, 8)
+                    .lineLimit(1)
             }
-            Text(pageLabel)
-                .font(model.theme.font(.callout))
-                .foregroundStyle(model.theme.secondaryText)
         }
-        .padding(.vertical, 3)
+        .frame(height: LauncherModel.footerHeight - 4)
+        .padding(.vertical, 2)
         .overlay(alignment: .top) {
-            Rectangle().fill(model.theme.separator).frame(height: 1).offset(y: -2)
+            Rectangle().fill(model.theme.separator).frame(height: 1).offset(y: -3)
         }
     }
 
@@ -223,6 +220,79 @@ struct LauncherView: View {
         case .assistant: return "Assistant"
         case .uninstall: return model.uninstallTarget.map { "Uninstall \($0.name)" } ?? "Uninstall"
         }
+    }
+}
+
+// MARK: - footer controls
+
+/// Bottom-left button that opens HeyCast's own menu (the same commands as
+/// the menu bar icon) in the action panel.
+struct AppMenuButton: View {
+    @ObservedObject var model: LauncherModel
+    @State private var hovering = false
+
+    private var isOpen: Bool { model.actionPanelOpen && model.actionPanelSource == .appMenu }
+
+    var body: some View {
+        Button {
+            model.toggleAppMenu()
+        } label: {
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(model.theme.secondaryText)
+                .frame(width: 22, height: 22)
+                .background(Circle().fill(isOpen ? model.theme.focusedRow
+                                          : hovering ? model.theme.hoverRow : model.theme.fill))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("HeyCast menu")
+        .accessibilityLabel("HeyCast menu")
+    }
+}
+
+/// "Open Application ↵" / "Actions ⌘K" in the footer: a label with keycaps
+/// that also runs the action on click.
+struct FooterActionButton: View {
+    let theme: Theme
+    let title: String
+    let keys: [String]
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(theme.font(.callout))
+                    .foregroundStyle(theme.textColor)
+                    .lineLimit(1)
+                    .padding(.trailing, 2)
+                ForEach(keys, id: \.self) { Keycap(theme: theme, key: $0) }
+            }
+            .padding(.horizontal, 6)
+            .frame(maxHeight: .infinity)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(hovering ? theme.hoverRow : Color.clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+    }
+}
+
+struct Keycap: View {
+    let theme: Theme
+    let key: String
+
+    var body: some View {
+        Text(key)
+            .font(theme.font(.subheadline))
+            .foregroundStyle(theme.secondaryText)
+            .frame(minWidth: 16, minHeight: 16)
+            .padding(.horizontal, 2)
+            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(theme.fill))
     }
 }
 
@@ -346,20 +416,18 @@ struct ActionPanelView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let submenu = model.actionPanelSubmenu {
-                Text(submenu.title)
+            if let title = model.actionPanelTitle {
+                Text(title)
                     .font(model.theme.font(.subheadlineEmphasized))
                     .foregroundStyle(model.theme.secondaryText)
                     .padding(.horizontal, 8)
-                    .padding(.bottom, 4)
+                    .frame(height: LauncherModel.actionPanelHeaderHeight, alignment: .top)
             }
             ForEach(Array(model.actionPanelActions.enumerated()), id: \.offset) { index, action in
-                row(action, isPrimary: index == 0 && model.actionPanelSubmenu == nil,
+                row(action, isPrimary: index == 0 && model.actionPanelTitle == nil,
                     selected: index == model.actionPanelIndex)
                     .contentShape(Rectangle())
-                    .onTapGesture {
-                        if let item = model.selectedItem { model.perform(action, on: item) }
-                    }
+                    .onTapGesture { model.performActionPanelAction(at: index) }
                     .onHover { if $0 { model.actionPanelIndex = index } }
             }
         }

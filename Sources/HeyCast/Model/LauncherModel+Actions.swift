@@ -58,6 +58,18 @@ extension LauncherModel {
             saveRankingNow()
             exit(0)
 
+        case .showAbout:
+            hide()
+            NSApp.activate(ignoringOtherApps: true)
+            NSApp.orderFrontStandardAboutPanel(options: [
+                .applicationName: "HeyCast",
+                .applicationVersion: Self.appVersion,
+            ])
+
+        case .toggleClipboardCapture:
+            config.clipboardCapturePaused.toggle()
+            config.save()
+
         case .switchPage(let target):
             switchPage(target)
 
@@ -123,25 +135,54 @@ extension LauncherModel {
     }
 
     var actionPanelActions: [ItemAction] {
-        actionPanelSubmenu?.children ?? selectedItem?.actions ?? []
+        if let submenu = actionPanelSubmenu { return submenu.children }
+        switch actionPanelSource {
+        case .item: return selectedItem?.actions ?? []
+        case .appMenu: return appMenuSections.flatMap { $0 }
+        }
+    }
+
+    /// The row the panel's actions run against; the app menu has none, so it
+    /// gets a stand-in with no ranking key.
+    var actionPanelTarget: ResultItem? {
+        switch actionPanelSource {
+        case .item: return selectedItem
+        case .appMenu: return Self.appMenuItem
+        }
+    }
+
+    var actionPanelTitle: String? {
+        if let submenu = actionPanelSubmenu { return submenu.title }
+        return actionPanelSource == .appMenu ? "HeyCast v\(Self.appVersion)" : nil
     }
 
     func toggleActionPanel() {
-        if actionPanelOpen {
+        if actionPanelOpen && actionPanelSource == .item {
             closeActionPanel()
         } else {
             openActionPanel()
         }
     }
 
+    func toggleAppMenu() {
+        if actionPanelOpen && actionPanelSource == .appMenu {
+            closeActionPanel()
+        } else {
+            openPanel(source: .appMenu)
+        }
+    }
+
     func openActionPanel() {
-        guard let item = selectedItem, item.hasActions else { return }
+        guard supportsItemActions, let item = selectedItem, item.hasActions else { return }
+        openPanel(source: .item)
+    }
+
+    private func openPanel(source: ActionPanelSource) {
         actionPanelIndex = 0
         actionPanelSubmenu = nil
-        if !actionPanelOpen {
-            actionPanelOpen = true
-            onLayoutChanged?()
-        }
+        actionPanelSource = source
+        actionPanelOpen = true
+        onLayoutChanged?()
     }
 
     func closeActionPanel() {
@@ -164,25 +205,74 @@ extension LauncherModel {
     }
 
     func performActionPanelSelection() {
+        performActionPanelAction(at: actionPanelIndex)
+    }
+
+    func performActionPanelAction(at index: Int) {
         let actions = actionPanelActions
-        guard let item = selectedItem, actions.indices.contains(actionPanelIndex) else { return }
-        perform(actions[actionPanelIndex], on: item)
+        guard let item = actionPanelTarget, actions.indices.contains(index) else { return }
+        perform(actions[index], on: item)
     }
 
     func performShortcut(_ event: NSEvent) -> Bool {
-        guard let item = selectedItem,
-              let action = item.actions.first(where: { $0.shortcut?.matches(event) == true })
-        else { return false }
+        guard let item = actionPanelOpen ? actionPanelTarget : selectedItem else { return false }
+        let actions = actionPanelOpen ? actionPanelActions : item.actions
+        guard let action = actions.first(where: { $0.shortcut?.matches(event) == true }) else { return false }
         perform(action, on: item)
         return true
     }
 
     var actionPanelHeight: CGFloat {
         guard actionPanelOpen else { return 0 }
-        return CGFloat(actionPanelActions.count) * Self.actionPanelRowHeight + 16
+        let header: CGFloat = actionPanelTitle == nil ? 0 : Self.actionPanelHeaderHeight
+        return CGFloat(actionPanelActions.count) * Self.actionPanelRowHeight + header + 16
     }
 
     static let actionPanelRowHeight: CGFloat = 30
+    static let actionPanelHeaderHeight: CGFloat = 22
+
+    // MARK: - app menu
+
+    static let appMenuItem = ResultItem(id: "heycast.app-menu", title: "HeyCast", action: .display)
+
+    /// HeyCast's own commands, shared by the footer menu button and the menu
+    /// bar icon; sections are split by separators in the menu bar.
+    var appMenuSections: [[ItemAction]] {
+        var general = [
+            ItemAction("Open Preferences", symbolName: "gearshape",
+                       shortcut: ActionShortcut(key: ",", modifiers: [.command]), kind: .openSettings),
+            ItemAction("Refresh", symbolName: "arrow.clockwise", kind: .reload),
+        ]
+        if config.clipboardHistoryEnabled {
+            let paused = config.clipboardCapturePaused
+            general.append(ItemAction(paused ? "Resume Clipboard History" : "Pause Clipboard History",
+                                      symbolName: paused ? "play.circle" : "pause.circle",
+                                      kind: .toggleClipboardCapture))
+        }
+        if !config.modes.isEmpty {
+            let modes = config.modes.keys.sorted().map { name in
+                ItemAction(name.capitalized + " Mode", symbolName: "switch.2", kind: .runShell(config.modes[name]!))
+            }
+            general.append(.submenu("Modes", symbolName: "switch.2", modes))
+        }
+        return [
+            general,
+            [
+                ItemAction("About HeyCast", symbolName: "info.circle", kind: .showAbout),
+                ItemAction("HeyCast on GitHub", symbolName: "chevron.left.forwardslash.chevron.right",
+                           kind: .openURL(URL(string: "https://github.com/nhuphucnguyen/HeyCast")!)),
+            ],
+            [
+                ItemAction("Quit HeyCast", symbolName: "power",
+                           shortcut: ActionShortcut(key: "q", modifiers: [.command]), kind: .quitSelf),
+            ],
+        ]
+    }
+}
+
+enum ActionPanelSource {
+    case item     // ⌘K: the selected row's actions
+    case appMenu  // footer menu button: HeyCast's own commands
 }
 
 extension LauncherModel {

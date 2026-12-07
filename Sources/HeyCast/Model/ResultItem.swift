@@ -37,6 +37,8 @@ enum ResultAction: Equatable {
     case quitApp(String)
     case quitAll
     case quitSelf
+    case showAbout
+    case toggleClipboardCapture
     case switchPage(Page)
     case openSettings
     case reload
