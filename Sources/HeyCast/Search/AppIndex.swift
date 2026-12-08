@@ -9,6 +9,9 @@ final class AppIndex {
         let name: String
         let searchName: String
         let path: String
+        /// Changes when the bundle is replaced or updated in place, so a new
+        /// version's icon is picked up even though the path stays the same.
+        let stamp: String
         let icon: NSImage
     }
 
@@ -29,14 +32,16 @@ final class AppIndex {
                 let lower = name.lowercased()
                 if blocked.contains(lower) { return nil }
                 guard Self.shouldIncludeApp(path) else { return nil }
-                return Entry(name: name, searchName: lower, path: path, icon: Self.icon(for: path))
+                let stamp = Self.bundleStamp(for: path)
+                return Entry(name: name, searchName: lower, path: path, stamp: stamp,
+                             icon: self?.cachedIcon(for: path, stamp: stamp) ?? Self.icon(for: path))
             }
-            entries.forEach { $0.icon.size = NSSize(width: 32, height: 32) }
             let sorted = entries.sorted { $0.name < $1.name }
             DispatchQueue.main.async {
                 guard let self else { return }
                 let changed = sorted.map(\.path) != self.apps.map(\.path)
                     || sorted.map(\.name) != self.apps.map(\.name)
+                    || sorted.map(\.stamp) != self.apps.map(\.stamp)
                 guard changed else { return }
                 self.apps = sorted
                 completion?()
@@ -124,6 +129,27 @@ final class AppIndex {
         let stem = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
         if !stem.isEmpty { return stem }
         return nil
+    }
+
+    /// Icon for the bundle as it is now: reused while the bundle is
+    /// unchanged, reloaded from disk after an update. NSCache is thread-safe.
+    private func cachedIcon(for path: String, stamp: String) -> NSImage {
+        let key = "\(path)\n\(stamp)" as NSString
+        if let cached = iconCache.object(forKey: key) { return cached }
+        let icon = Self.icon(for: path)
+        iconCache.setObject(icon, forKey: key)
+        return icon
+    }
+
+    /// Modification dates of the bundle folder and its Info.plist. Installers
+    /// and updaters (drag-to-replace, Sparkle, the App Store) rewrite at least
+    /// one of them, even when the app keeps its path.
+    static func bundleStamp(for path: String) -> String {
+        let fm = FileManager.default
+        return [path, path + "/Contents/Info.plist"].map { file in
+            let date = (try? fm.attributesOfItem(atPath: file))?[.modificationDate] as? Date
+            return date.map { String($0.timeIntervalSince1970) } ?? "-"
+        }.joined(separator: "|")
     }
 
     static func icon(for path: String) -> NSImage {
