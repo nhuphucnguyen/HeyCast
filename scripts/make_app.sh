@@ -6,8 +6,8 @@
 # count.
 # Signing: ad hoc by default. Set SIGN_IDENTITY to a codesigning identity
 # from `security find-identity -v -p codesigning` (its name or SHA-1) to sign
-# with a stable identity, so privacy grants (Accessibility, Calendar,
-# AppleEvents) and Keychain access survive rebuilds.
+# with a stable identity, so privacy grants (Accessibility, Screen
+# Recording, Calendar, AppleEvents) and Keychain access survive rebuilds.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

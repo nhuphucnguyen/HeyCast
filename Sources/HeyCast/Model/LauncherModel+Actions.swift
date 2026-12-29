@@ -256,6 +256,7 @@ extension LauncherModel {
             general.append(.submenu("Modes", symbolName: "switch.2", modes))
         }
         return [
+            [ItemAction("Take Screenshot", symbolName: "camera.viewfinder", kind: ScreenshotExtension.captureAction)],
             general,
             [
                 ItemAction("About HeyCast", symbolName: "info.circle", kind: .showAbout),

@@ -1,13 +1,15 @@
 import AppKit
+import ScreenshotCore
 import SwiftUI
 
 enum SettingsTab: String, CaseIterable {
-    case general, clipboard, assistant, appearance, commands
+    case general, clipboard, screenshot, assistant, appearance, commands
 
     var title: String {
         switch self {
         case .general: return "General"
         case .clipboard: return "Clipboard"
+        case .screenshot: return "Screenshot"
         case .assistant: return "Assistant"
         case .appearance: return "Appearance"
         case .commands: return "Commands"
@@ -18,6 +20,7 @@ enum SettingsTab: String, CaseIterable {
         switch self {
         case .general: return "switch.2"
         case .clipboard: return "clipboard"
+        case .screenshot: return "camera.viewfinder"
         case .assistant: return "sparkles"
         case .appearance: return "paintbrush"
         case .commands: return "terminal"
@@ -25,8 +28,8 @@ enum SettingsTab: String, CaseIterable {
     }
 }
 
-/// Settings window with General / Clipboard / Assistant / Appearance /
-/// Commands tabs. Edits a draft config and pushes it into the model (which
+/// Settings window with General / Clipboard / Screenshot / Assistant /
+/// Appearance / Commands tabs. Edits a draft config and pushes it into the model (which
 /// persists + applies hotkeys).
 @MainActor
 final class SettingsWindowController {
@@ -249,6 +252,7 @@ struct SettingsView: View {
         switch tab {
         case .general: generalTab
         case .clipboard: clipboardTab
+        case .screenshot: screenshotTab
         case .assistant: assistantTab
         case .appearance: appearanceTab
         case .commands: commandsTab
@@ -376,6 +380,34 @@ struct SettingsView: View {
                     .onChange(of: draft.clipboardPasteOnSelect) { _ in persist() }
                 Toggle("Pop out preview when an image is selected", isOn: $draft.clipboardImagePreviewPopOut)
                     .onChange(of: draft.clipboardImagePreviewPopOut) { _ in persist() }
+            }
+        }
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+    }
+
+    // MARK: screenshot
+
+    private var screenshotTab: some View {
+        Form {
+            Section("Capture") {
+                LabeledContent("Take screenshot") {
+                    HotkeyRecorder(value: $draft.screenshotHotkey) { persist() }
+                        .frame(width: 190)
+                        .help("Click, then press the shortcut. Esc cancels, ⌫ clears.")
+                }
+                hotkeyValidation(for: draft.screenshotHotkey)
+                Toggle("Include mouse pointer", isOn: $draft.screenshotIncludePointer)
+                    .onChange(of: draft.screenshotIncludePointer) { _ in persist() }
+                Text("Drag to select an area, mark it up, then press ↵ or ⌘C to copy. ⌘Z undoes, Esc cancels. Copied screenshots are kept in Clipboard History.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if !ScreenshotController.hasPermission {
+                Section("Permission") {
+                    LabeledContent("Screen Recording access is off") {
+                        Button("Allow…") { ScreenshotExtension.askForPermission() }
+                    }
+                }
             }
         }
         .formStyle(.grouped)

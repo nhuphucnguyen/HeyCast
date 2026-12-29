@@ -55,6 +55,7 @@ final class LauncherModel: ObservableObject {
             // e.g. window position must not re-register anything.
             if config.toggleHotkey != oldValue.toggleHotkey
                 || config.clipboardHotkey != oldValue.clipboardHotkey
+                || config.screenshotHotkey != oldValue.screenshotHotkey
                 || config.clipboardHistoryEnabled != oldValue.clipboardHistoryEnabled
                 || config.shells != oldValue.shells {
                 applyHotkeys()
@@ -93,6 +94,7 @@ final class LauncherModel: ObservableObject {
     /// launcher unreachable.
     private var lastGoodToggle: Shortcut?
     private var lastGoodClipboard: Shortcut?
+    private var lastGoodScreenshot: Shortcut?
     private let configWatcher = ConfigWatcher()
     private var rankingSaveTask: Task<Void, Never>?
 
@@ -1260,6 +1262,10 @@ final class LauncherModel: ObservableObject {
                                          fallback: &lastGoodClipboard, issues: &issues) {
             shortcuts.append(clipboard)
         }
+        if let screenshot = resolveHotkey(config.screenshotHotkey, label: "Screenshot hotkey",
+                                          fallback: &lastGoodScreenshot, issues: &issues) {
+            shortcuts.append(screenshot)
+        }
 
         shellHotkeys = [:]
         for shell in config.shells {
@@ -1283,6 +1289,9 @@ final class LauncherModel: ObservableObject {
                 }
             } else if let shell = self.shellHotkeys[shortcut] {
                 ShellRunner.run(shell.command)
+            } else if let screenshot = self.lastGoodScreenshot, shortcut == screenshot {
+                self.extensions.perform(extensionID: ScreenshotExtension.extensionID,
+                                        key: ScreenshotExtension.captureNowKey, payload: "", ctx: self)
             }
         }
         let failures = HotKeyManager.shared.update(shortcuts: shortcuts)

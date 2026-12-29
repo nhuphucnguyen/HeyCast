@@ -158,6 +158,8 @@ struct ThemeConfig: Codable, Equatable {
 struct Config: Codable, Equatable {
     var toggleHotkey: String = "ALT+SPACE"
     var clipboardHotkey: String = "SUPER+SHIFT+C"
+    var screenshotHotkey: String = "SUPER+SHIFT+2"
+    var screenshotIncludePointer: Bool = false
     var placeholder: String = "Time to be productive!"
     var searchURL: String = "https://duckduckgo.com/?q=%s"
     var hapticFeedback: Bool = false
@@ -216,6 +218,8 @@ struct Config: Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         if let v = try c.decodeIfPresent(String.self, forKey: .toggleHotkey) { toggleHotkey = v }
         if let v = try c.decodeIfPresent(String.self, forKey: .clipboardHotkey) { clipboardHotkey = v }
+        if let v = try c.decodeIfPresent(String.self, forKey: .screenshotHotkey) { screenshotHotkey = v }
+        if let v = try c.decodeIfPresent(Bool.self, forKey: .screenshotIncludePointer) { screenshotIncludePointer = v }
         if let v = try c.decodeIfPresent(String.self, forKey: .placeholder) { placeholder = v }
         if let v = try c.decodeIfPresent(String.self, forKey: .searchURL) { searchURL = v }
         if let v = try c.decodeIfPresent(Bool.self, forKey: .hapticFeedback) { hapticFeedback = v }

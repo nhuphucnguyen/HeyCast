@@ -28,6 +28,10 @@ pure Apple frameworks so every feature leans on the platform directly.
   for your password; everything stays recoverable with Put Back. Also
   scriptable: `heycast://uninstall?path=/Applications/Foo.app`
 - Window tiling: 12 positions (halves/quarters/thirds/maximize) for the frontmost window
+- Screenshots: "Take Screenshot" (or `⌘⇧2`) freezes the display under the
+  pointer; drag to select an area, mark it up (pen, line, arrow, rectangle,
+  ellipse, highlighter, text), then ↵/`⌘C` copies it (also into clipboard
+  history) or save it as a PNG. Needs Screen Recording access
 - Easter eggs: `randomvar`, `67`, `lemon`, `zombo`
 
 **Pages** (switch with a search or a result)
@@ -139,7 +143,7 @@ pure Apple frameworks so every feature leans on the platform directly.
 
 **Platform-native plumbing**
 - Global hotkeys via Carbon `RegisterEventHotKey` — no permissions needed
-  (default toggle `⌥Space`, clipboard `⌘⇧C`)
+  (default toggle `⌥Space`, clipboard `⌘⇧C`, screenshot `⌘⇧2`)
 - Borderless floating `NSPanel` with `NSVisualEffectView` vibrancy, appears on
   all Spaces, hides on focus loss, dynamic height (max 5 rows); on macOS 26+
   the panel background uses the system **Liquid Glass** material
@@ -172,7 +176,7 @@ open build/HeyCast.app         # LSUIElement: lives in the menu bar
 The version comes from `git describe --tags` (`0.0.0+<sha>` until the first
 tag) and the build number from the commit count. Builds are signed ad hoc,
 which gives the app a new code identity each time, so macOS forgets its
-Accessibility/Calendar/AppleEvents grants and asks again for Keychain access.
+Accessibility/Screen Recording/Calendar/AppleEvents grants and asks again for Keychain access.
 To keep them, sign with a stable identity from
 `security find-identity -v -p codesigning`:
 
@@ -201,12 +205,12 @@ start-at-login.
 
 `~/Library/Application Support/HeyCast/config.json` — created with defaults on
 first launch, and hot-applied when edited (while HeyCast runs, external edits
-reload automatically). Notable keys: `toggleHotkey` / `clipboardHotkey`
+reload automatically). Notable keys: `toggleHotkey` / `clipboardHotkey` / `screenshotHotkey`
 (syntax `ALT+SPACE`, `SUPER+SHIFT+C`, `CTRL+ALT+T`, … — `SUPER` = `CMD`; the
 pretty symbols `⌘⌥⌃⇧` work too, F1–F12 may stand alone, an empty string
 disables the hotkey; Settings records combos with a click-and-press field),
 `placeholder`,
-`searchURL` (`%s` is the query), `mainPage` (`suggested` / `blank` / `favourites` /
+`searchURL` (`%s` is the query), `screenshotIncludePointer`, `mainPage` (`suggested` / `blank` / `favourites` /
 `events`), `windowLocation`, `theme` (mode, blur, colors,
 font), `shells` (`{command, alias, hotkey?}`), `modes` (`name → script`),
 `aliases` (`input → expanded query`), `blacklist`, `searchDirs`. Learned ranking
@@ -242,6 +246,8 @@ which write window PNGs to the per-user temporary directory).
 
 See [PLAN.md](PLAN.md) for the Rust→Swift mapping table and architecture.
 Sources live under `Sources/HeyCast/` (`Model/`, `Search/`, `Services/`, `UI/`),
+with notes storage in `Sources/NotesCore/` and the screenshot overlay in
+`Sources/ScreenshotCore/`,
 packaging in `scripts/`.
 
 ## Deviations from RustCast

@@ -5,6 +5,7 @@ struct ExtensionRegistry {
     // Order matters: within a phase, rows appear in this order.
     let extensions: [HeyCastExtension] = [
         WindowTilingExtension(),
+        ScreenshotExtension(),
         WebExtension.Website(),
         CalculatorExtension(),
         WebExtension.Search(),

@@ -16,10 +16,19 @@ let package = Package(
                 .swiftLanguageMode(.v5)
             ]
         ),
+        // Screen capture and markup overlay.
+        .target(
+            name: "ScreenshotCore",
+            path: "Sources/ScreenshotCore",
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
+        ),
         .executableTarget(
             name: "HeyCast",
             dependencies: [
                 "NotesCore",
+                "ScreenshotCore",
                 .product(name: "MarkdownUI", package: "swift-markdown-ui")
             ],
             path: "Sources/HeyCast",
