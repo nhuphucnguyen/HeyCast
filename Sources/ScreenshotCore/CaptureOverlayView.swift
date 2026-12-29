@@ -3,6 +3,7 @@ import SwiftUI
 
 struct CaptureOverlayView: View {
     @ObservedObject var model: CaptureOverlayModel
+    @State private var cursorRegions: [CursorRegion] = []
 
     var body: some View {
         GeometryReader { geometry in
@@ -10,7 +11,7 @@ struct CaptureOverlayView: View {
                 DesktopImage(snapshot: model.snapshot, visibleFrame: model.visibleFrame)
                     .frame(width: geometry.size.width, height: geometry.size.height)
 
-                EventCaptureView(model: model)
+                EventCaptureView(model: model, cursorRegions: cursorRegions)
 
                 if let selection = model.selection {
                     DesktopSelectionShape(selection: selection)
@@ -33,6 +34,7 @@ struct CaptureOverlayView: View {
                 }
             }
             .coordinateSpace(name: "captureOverlay")
+            .onPreferenceChange(CursorRegionsKey.self) { cursorRegions = $0 }
             .ignoresSafeArea()
         }
     }
@@ -212,6 +214,7 @@ private struct FloatingToolColumn: View {
                 } label: {
                     Image(systemName: tool.symbolName)
                         .frame(width: 25, height: 25)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(model.currentTool == tool ? Theme.inkOnInk : Theme.toolGlyph)
@@ -237,6 +240,7 @@ private struct FloatingToolColumn: View {
                                     .fill(Color(nsColor: color))
                                     .frame(width: 14, height: 14)
                                     .padding(4)
+                                    .contentShape(Rectangle())
                                     .background(colorBackground(for: color), in: Circle())
                                     .overlay(
                                         Circle().stroke(Theme.ink, lineWidth: isCurrentColor(color) ? 2 : 0)
@@ -264,7 +268,7 @@ private struct FloatingToolColumn: View {
 
             divider
 
-            VStack(spacing: 8) {
+            VStack(spacing: 0) {
                 ForEach(StrokeWidth.allCases) { width in
                     Button {
                         model.currentStrokeWidth = width
@@ -272,6 +276,8 @@ private struct FloatingToolColumn: View {
                         Capsule()
                             .fill(model.currentStrokeWidth == width ? Theme.ink : Theme.strokeInactive)
                             .frame(width: 20, height: width.rawValue)
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .cursor(.pointingHand)
@@ -288,6 +294,7 @@ private struct FloatingToolColumn: View {
             } label: {
                 Image(systemName: "arrow.uturn.backward")
                     .frame(width: 25, height: 25)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .foregroundStyle(Theme.quietGlyph)
@@ -379,8 +386,10 @@ private struct TextAnnotationEditor: View {
                 } label: {
                     Image(systemName: "checkmark")
                         .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .cursor(.pointingHand)
                 .help("Apply text")
 
                 Button {
@@ -388,8 +397,10 @@ private struct TextAnnotationEditor: View {
                 } label: {
                     Image(systemName: "xmark")
                         .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .cursor(.pointingHand)
                 .help("Cancel text")
             }
             .frame(width: editorWidth)
@@ -406,6 +417,7 @@ private struct TextAnnotationEditor: View {
                     .lineLimit(1...8)
                     .frame(width: editorWidth, alignment: .topLeading)
                     .padding(TextAnnotationLayout.textInsetX)
+                    .cursor(.iBeam)
                     .focused($isFocused)
                     .onSubmit {
                         model.commitTextAnnotation()
@@ -427,6 +439,7 @@ private struct TextAnnotationEditor: View {
                 .stroke(Color(nsColor: draft.color), lineWidth: 1.5)
         )
         .shadow(radius: 5, y: 2)
+        .cursor(.arrow)
         .offset(x: point.x, y: point.y)
         .onAppear {
             isFocused = true
@@ -702,6 +715,7 @@ private struct FloatingActionBar: View {
                 .foregroundStyle(Theme.inkOnInk)
                 .padding(.horizontal, 12)
                 .frame(height: 34)
+                .contentShape(Rectangle())
             }
             .background(Theme.ink, in: RoundedRectangle(cornerRadius: 9))
             .cursor(.pointingHand)
@@ -717,6 +731,7 @@ private struct FloatingActionBar: View {
             } label: {
                 Image(systemName: "square.and.arrow.down")
                     .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
             }
             .foregroundStyle(Theme.quietGlyph)
             .background(actionBackground(.save), in: RoundedRectangle(cornerRadius: 8))
@@ -729,6 +744,7 @@ private struct FloatingActionBar: View {
             } label: {
                 Image(systemName: "xmark")
                     .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
             }
             .foregroundStyle(Theme.quietGlyph.opacity(0.85))
             .background(actionBackground(.cancel), in: RoundedRectangle(cornerRadius: 8))
@@ -764,14 +780,22 @@ private struct FloatingActionBar: View {
     }
 }
 
+private struct CursorRegionsKey: PreferenceKey {
+    static let defaultValue: [CursorRegion] = []
+
+    static func reduce(value: inout [CursorRegion], nextValue: () -> [CursorRegion]) {
+        value += nextValue()
+    }
+}
+
 private extension View {
-    func cursor(_ cursor: NSCursor) -> some View {
-        onHover { isHovered in
-            if isHovered {
-                cursor.set()
-            } else {
-                NSCursor.crosshair.set()
-            }
-        }
+    /// Reports this view's frame to `CaptureEventView`, which sets the cursor.
+    func cursor(_ cursor: OverlayCursor) -> some View {
+        background(GeometryReader { geometry in
+            Color.clear.preference(
+                key: CursorRegionsKey.self,
+                value: [CursorRegion(frame: geometry.frame(in: .named("captureOverlay")), cursor: cursor)]
+            )
+        })
     }
 }
